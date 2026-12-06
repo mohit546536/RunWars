@@ -1,0 +1,94 @@
+import React from 'react';
+import { View, ActivityIndicator } from 'react-native';
+import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { RootStackParamList, AuthStackParamList } from '../types/navigation';
+import { LoginScreen } from '../screens/auth/LoginScreen';
+import { SignupScreen } from '../screens/auth/SignupScreen';
+import { VerifyEmailOtpScreen } from '../screens/auth/VerifyEmailOtpScreen';
+import { ForgotPasswordScreen } from '../screens/auth/ForgotPasswordScreen';
+import { ResetPasswordOtpScreen } from '../screens/auth/ResetPasswordOtpScreen';
+import { NewPasswordScreen } from '../screens/auth/NewPasswordScreen';
+import { PasswordResetSuccessScreen } from '../screens/auth/PasswordResetSuccessScreen';
+import { BottomTabNavigator } from './BottomTabNavigator';
+import { MapScreen } from '../screens/map/MapScreen';
+import { ActivityHistoryScreen } from '../screens/activity/ActivityHistoryScreen';
+import { ActivityDetailScreen } from '../screens/activity/ActivityDetailScreen';
+import { EditProfileScreen } from '../screens/profile/EditProfileScreen';
+import { useAuth } from '../context/AuthContext';
+import { colors } from '../theme/colors';
+
+const RootStack = createNativeStackNavigator<RootStackParamList>();
+const AuthStack = createNativeStackNavigator<AuthStackParamList>();
+
+const AuthNavigator: React.FC = () => {
+  return (
+    <AuthStack.Navigator
+      initialRouteName="Login"
+      screenOptions={{
+        headerShown: false,
+        contentStyle: { backgroundColor: colors.background },
+        animation: 'slide_from_right',
+      }}
+    >
+      <AuthStack.Screen name="Login" component={LoginScreen} />
+      <AuthStack.Screen name="Signup" component={SignupScreen} />
+      <AuthStack.Screen name="VerifyEmailOtp" component={VerifyEmailOtpScreen} />
+      <AuthStack.Screen name="ForgotPassword" component={ForgotPasswordScreen} />
+      <AuthStack.Screen name="ResetPasswordOtp" component={ResetPasswordOtpScreen} />
+      <AuthStack.Screen name="NewPassword" component={NewPasswordScreen} />
+      <AuthStack.Screen
+        name="PasswordResetSuccess"
+        component={PasswordResetSuccessScreen}
+      />
+    </AuthStack.Navigator>
+  );
+};
+
+export const RootNavigator: React.FC = () => {
+  const { user, isLoading } = useAuth();
+
+  if (isLoading) {
+    return (
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.background }}>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
+    );
+  }
+
+  return (
+    <RootStack.Navigator
+      screenOptions={{
+        headerShown: false,
+        contentStyle: { backgroundColor: colors.background },
+      }}
+    >
+      {user ? (
+        <>
+          <RootStack.Screen name="Main" component={BottomTabNavigator} />
+          <RootStack.Screen
+            name="RunningMap"
+            component={MapScreen}
+            options={{ animation: 'slide_from_bottom' }}
+          />
+          <RootStack.Screen
+            name="ActivityHistory"
+            component={ActivityHistoryScreen}
+            options={{ animation: 'slide_from_right' }}
+          />
+          <RootStack.Screen
+            name="ActivityDetail"
+            component={ActivityDetailScreen}
+            options={{ animation: 'slide_from_right' }}
+          />
+          <RootStack.Screen
+            name="EditProfile"
+            component={EditProfileScreen}
+            options={{ animation: 'slide_from_right' }}
+          />
+        </>
+      ) : (
+        <RootStack.Screen name="Auth" component={AuthNavigator} />
+      )}
+    </RootStack.Navigator>
+  );
+};

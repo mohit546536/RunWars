@@ -1,0 +1,46 @@
+import { Request, Response, NextFunction } from 'express';
+import jwt from 'jsonwebtoken';
+import { User, IUser } from '../models/User';
+import { getJwtSecret } from '../config/env';
+
+export interface AuthenticatedRequest extends Request {
+  user?: IUser;
+  userId?: string;
+}
+
+export async function requireAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<any> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({
+      success: false,
+      message: 'Authentication required. No session token provided.',
+    });
+  }
+
+  const token = authHeader.split(' ')[1];
+  try {
+    const jwtSecret = getJwtSecret();
+    const decoded: any = jwt.verify(token, jwtSecret);
+    const user = await User.findById(decoded.id).select('-passwordHash');
+
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Runner account not found or token expired.',
+      });
+    }
+
+    req.user = user;
+    req.userId = user._id.toString();
+    next();
+  } catch (err: any) {
+    return res.status(401).json({
+      success: false,
+      message: 'Invalid or expired authentication session.',
+    });
+  }
+}

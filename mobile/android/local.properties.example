@@ -1,0 +1,12 @@
+## Local Properties Example for RunWars Android
+# Copy this file or add the properties to your local.properties file (which is gitignored).
+
+# Android SDK Location
+sdk.dir=C\:\\android-sdk
+
+## Google Maps Android API Key
+# 1. Open Google Cloud Console: https://console.cloud.google.com/
+# 2. Enable "Maps SDK for Android"
+# 3. Create an API Key (restrict to Android apps: package name "com.runwars.app")
+# 4. Paste your key below (never commit actual API keys):
+MAPS_API_KEY=your_google_maps_android_api_key

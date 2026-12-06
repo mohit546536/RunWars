@@ -1,0 +1,64 @@
+# Dependency directories
+node_modules/
+**/node_modules/
+
+# Environment files & private local properties (keep .example templates)
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+local.properties
+**/local.properties
+!**/local.properties.example
+
+# Signing keystores & private keys/certs
+*.keystore
+*.jks
+*.p12
+*.p8
+*.pem
+*.key
+*.mobileprovision
+
+# Build & generated artifacts
+dist/
+dist-*/
+build/
+**/build/
+web-build/
+.expo/
+**/.expo/
+**/.gradle/
+**/.gradle_home/
+**/.kotlin/
+**/.cxx/
+*.apk
+*.aab
+*.jsbundle
+*.orig.*
+*.tsbuildinfo
+.metro-health-check*
+
+# Unused native platform folders / SDK
+ios/
+mobile/ios/
+android-sdk/
+
+# IDE & OS temporary files
+.idea/
+**/.idea/
+*.iml
+*.hprof
+.DS_Store
+Thumbs.db
+
+# Logs
+npm-debug.log*
+npm-debug.*
+yarn-debug.log*
+yarn-error.log*
+*.log
