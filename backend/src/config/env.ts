@@ -67,7 +67,10 @@ export function isLocalDevOrigin(origin: string): boolean {
 /**
  * Validates critical runtime environment configuration before starting the production server.
  */
-export function validateProductionEnv(mailConfigured: boolean): EnvValidationSummary {
+export function validateProductionEnv(
+  mailConfigured: boolean,
+  usingTestingSender: boolean = false
+): EnvValidationSummary {
   const isProduction = isProductionEnv();
   const mongoUri = process.env.MONGODB_URI?.trim() || '';
   const hasValidMongoPlaceholderFree =
@@ -83,7 +86,11 @@ export function validateProductionEnv(mailConfigured: boolean): EnvValidationSum
 
     if (!mailConfigured) {
       console.warn(
-        '⚠️  [Mailer Warning] SMTP/Gmail credentials are not configured; OTP emails will fail in production until configured.'
+        '⚠️  [Mailer Warning] RESEND_API_KEY / RESEND_FROM_EMAIL is not configured; OTP emails will fail in production until configured.'
+      );
+    } else if (usingTestingSender) {
+      console.warn(
+        '⚠️  [Mailer Warning] Using Resend testing sender (onboarding@resend.dev). Emails can only be delivered to your verified Resend account email until a custom sending domain is verified in RESEND_FROM_EMAIL.'
       );
     }
   }

@@ -2,16 +2,88 @@ import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { User } from '../models/User';
+import { User, VALID_GENDERS } from '../models/User';
 import { Otp } from '../models/Otp';
 import { generateOtp, hashOtp, verifyOtpHash } from '../utils/otp';
-import { sendOtpEmail } from '../config/mailer';
+import { EmailDeliveryError, sendOtpEmail } from '../config/mailer';
 import { getJwtSecret, isProductionEnv } from '../config/env';
 import { requireAuth, AuthenticatedRequest } from '../middleware/authMiddleware';
+import { isValidGender, parseValidatedAge } from '../validators/authValidator';
 
 export const authRouter = Router();
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function hasCompletedProfile(user: any): boolean {
+  const ageCheck = parseValidatedAge(user?.age);
+  return Boolean(ageCheck.valid && isValidGender(user?.gender));
+}
+
+function serializeUser(user: any) {
+  const ageCheck = parseValidatedAge(user?.age);
+  const validGender = isValidGender(user?.gender) ? user.gender : null;
+  return {
+    id: user._id,
+    fullName: user.fullName,
+    username: user.username,
+    email: user.email,
+    age: ageCheck.valid ? ageCheck.value! : null,
+    gender: validGender,
+    profileComplete: Boolean(ageCheck.valid && validGender),
+    bio: user.bio || '',
+    avatarUrl: user.avatarUrl || '',
+    privacySettings: user.privacySettings || { discoveryEnabled: false, showInLeaderboards: true },
+    createdAt: user.createdAt,
+  };
+}
+
+/**
+ * Enforces the 60-second resend cooldown, dispatches the OTP email via Resend,
+ * and persists the hashed OTP only once delivery succeeds so failed sends never
+ * leave stale codes or trigger spurious cooldown lockouts.
+ */
+async function issueAndSendOtp(
+  normalizedEmail: string,
+  type: 'signup' | 'forgot-password',
+  res: Response,
+  successMessage: string
+): Promise<Response> {
+  const existingOtp = await Otp.findOne({ email: normalizedEmail, type });
+  if (existingOtp && Date.now() - existingOtp.lastSentAt.getTime() < 60000) {
+    const waitSeconds = Math.ceil((60000 - (Date.now() - existingOtp.lastSentAt.getTime())) / 1000);
+    return res.status(429).json({
+      success: false,
+      message: `Please wait ${waitSeconds}s before requesting a new code.`,
+    });
+  }
+
+  const plainOtp = generateOtp();
+  const otpHash = await hashOtp(plainOtp);
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
+
+  const mailResult = await sendOtpEmail(normalizedEmail, plainOtp, type);
+
+  await Otp.findOneAndUpdate(
+    { email: normalizedEmail, type },
+    {
+      otpHash,
+      expiresAt,
+      attempts: 0,
+      isVerified: false,
+      verificationToken: null,
+      lastSentAt: new Date(),
+    },
+    { upsert: true, new: true }
+  );
+
+  return res.status(200).json({
+    success: true,
+    message: successMessage,
+    ...(!isProductionEnv() && mailResult.isDevMock
+      ? { isDevMock: true, devOtp: plainOtp }
+      : {}),
+  });
+}
 
 /**
  * 1. POST /api/auth/send-otp
@@ -48,49 +120,17 @@ authRouter.post('/send-otp', async (req: Request, res: Response): Promise<any> =
       });
     }
 
-    // 60-second cooldown check
-    const existingOtp = await Otp.findOne({ email: normalizedEmail, type });
-    if (existingOtp && Date.now() - existingOtp.lastSentAt.getTime() < 60000) {
-      const waitSeconds = Math.ceil((60000 - (Date.now() - existingOtp.lastSentAt.getTime())) / 1000);
-      return res.status(429).json({
-        success: false,
-        message: `Please wait ${waitSeconds}s before requesting a new code.`,
-      });
-    }
-
-    // Generate secure 6-digit OTP
-    const plainOtp = generateOtp();
-    const otpHash = await hashOtp(plainOtp);
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
-
-    // Save hashed OTP in database
-    await Otp.findOneAndUpdate(
-      { email: normalizedEmail, type },
-      {
-        otpHash,
-        expiresAt,
-        attempts: 0,
-        isVerified: false,
-        verificationToken: null,
-        lastSentAt: new Date(),
-      },
-      { upsert: true, new: true }
+    return await issueAndSendOtp(
+      normalizedEmail,
+      type,
+      res,
+      'A 6-digit verification code has been sent to your email.'
     );
-
-    // Send email via Nodemailer
-    const mailResult = await sendOtpEmail(normalizedEmail, plainOtp, type);
-
-    return res.status(200).json({
-      success: true,
-      message: 'A 6-digit verification code has been sent to your email.',
-      ...(!isProductionEnv() && mailResult.isDevMock
-        ? { isDevMock: true, devOtp: plainOtp }
-        : {}),
-    });
   } catch (error: any) {
     console.error('[send-otp Error]', error);
+    const statusCode = error instanceof EmailDeliveryError ? error.statusCode : 500;
     const errorMessage = error?.message || 'Server error while sending OTP.';
-    return res.status(500).json({ success: false, message: errorMessage });
+    return res.status(statusCode).json({ success: false, message: errorMessage });
   }
 });
 
@@ -168,14 +208,34 @@ authRouter.post('/verify-otp', async (req: Request, res: Response): Promise<any>
  */
 authRouter.post('/register', async (req: Request, res: Response): Promise<any> => {
   try {
-    const { fullName, username, email, password, verificationToken } = req.body;
+    const { fullName, username, email, password, age, gender, verificationToken } = req.body;
 
     if (!fullName || !username || !email || !password) {
       return res.status(400).json({ success: false, message: 'All registration fields are required.' });
     }
 
+    if (String(fullName).trim().length < 2) {
+      return res.status(400).json({ success: false, message: 'Full name must be at least 2 characters long.' });
+    }
+
+    if (String(username).trim().length < 3 || /\s/.test(String(username).trim())) {
+      return res.status(400).json({ success: false, message: 'Username must be at least 3 characters with no spaces.' });
+    }
+
     if (password.length < 6) {
       return res.status(400).json({ success: false, message: 'Password must be at least 6 characters long.' });
+    }
+
+    const ageValidation = parseValidatedAge(age);
+    if (!ageValidation.valid) {
+      return res.status(400).json({ success: false, message: ageValidation.error });
+    }
+
+    if (!isValidGender(gender)) {
+      return res.status(400).json({
+        success: false,
+        message: `Please select a valid gender option (${VALID_GENDERS.join(', ')}).`,
+      });
     }
 
     const normalizedEmail = email.trim().toLowerCase();
@@ -224,6 +284,8 @@ authRouter.post('/register', async (req: Request, res: Response): Promise<any> =
       username: normalizedUsername,
       email: normalizedEmail,
       passwordHash,
+      age: ageValidation.value,
+      gender,
       isVerified: true,
     });
 
@@ -241,16 +303,7 @@ authRouter.post('/register', async (req: Request, res: Response): Promise<any> =
       success: true,
       message: 'Runner account successfully registered.',
       token,
-      user: {
-        id: newUser._id,
-        fullName: newUser.fullName,
-        username: newUser.username,
-        email: newUser.email,
-        bio: newUser.bio || '',
-        avatarUrl: newUser.avatarUrl || '',
-        privacySettings: newUser.privacySettings || { discoveryEnabled: false, showInLeaderboards: true },
-        createdAt: newUser.createdAt,
-      },
+      user: serializeUser(newUser),
     });
   } catch (error: any) {
     console.error('[register Error]', error);
@@ -300,16 +353,7 @@ authRouter.post('/login', async (req: Request, res: Response): Promise<any> => {
       success: true,
       message: 'Login successful.',
       token,
-      user: {
-        id: user._id,
-        fullName: user.fullName,
-        username: user.username,
-        email: user.email,
-        bio: user.bio || '',
-        avatarUrl: user.avatarUrl || '',
-        privacySettings: user.privacySettings || { discoveryEnabled: false, showInLeaderboards: true },
-        createdAt: user.createdAt,
-      },
+      user: serializeUser(user),
     });
   } catch (error: any) {
     console.error('[login Error]', error);
@@ -324,26 +368,17 @@ authRouter.post('/login', async (req: Request, res: Response): Promise<any> => {
 authRouter.get('/me', requireAuth, async (req: AuthenticatedRequest, res: Response): Promise<any> => {
   return res.status(200).json({
     success: true,
-    user: {
-      id: req.user!._id,
-      fullName: req.user!.fullName,
-      username: req.user!.username,
-      email: req.user!.email,
-      bio: req.user!.bio || '',
-      avatarUrl: req.user!.avatarUrl || '',
-      privacySettings: req.user!.privacySettings || { discoveryEnabled: false, showInLeaderboards: true },
-      createdAt: req.user!.createdAt,
-    },
+    user: serializeUser(req.user!),
   });
 });
 
 /**
  * 4c. PUT /api/auth/profile
- * Updates authenticated runner's profile details and privacy settings
+ * Updates authenticated runner's profile details, age/gender completion, and privacy settings
  */
 authRouter.put('/profile', requireAuth, async (req: AuthenticatedRequest, res: Response): Promise<any> => {
   try {
-    const { fullName, bio, avatarUrl, discoveryEnabled, showInLeaderboards } = req.body;
+    const { fullName, bio, avatarUrl, age, gender, discoveryEnabled, showInLeaderboards } = req.body;
 
     const user = await User.findById(req.userId);
     if (!user) {
@@ -356,6 +391,24 @@ authRouter.put('/profile', requireAuth, async (req: AuthenticatedRequest, res: R
         return res.status(400).json({ success: false, message: 'Full name must be at least 2 characters.' });
       }
       user.fullName = trimmedName;
+    }
+
+    if (age !== undefined) {
+      const ageCheck = parseValidatedAge(age);
+      if (!ageCheck.valid) {
+        return res.status(400).json({ success: false, message: ageCheck.error });
+      }
+      user.age = ageCheck.value;
+    }
+
+    if (gender !== undefined) {
+      if (!isValidGender(gender)) {
+        return res.status(400).json({
+          success: false,
+          message: `Please select a valid gender option (${VALID_GENDERS.join(', ')}).`,
+        });
+      }
+      user.gender = gender;
     }
 
     if (bio !== undefined) {
@@ -379,16 +432,8 @@ authRouter.put('/profile', requireAuth, async (req: AuthenticatedRequest, res: R
     return res.status(200).json({
       success: true,
       message: 'Profile updated successfully.',
-      user: {
-        id: user._id,
-        fullName: user.fullName,
-        username: user.username,
-        email: user.email,
-        bio: user.bio,
-        avatarUrl: user.avatarUrl,
-        privacySettings: user.privacySettings,
-        createdAt: user.createdAt,
-      },
+      profileComplete: hasCompletedProfile(user),
+      user: serializeUser(user),
     });
   } catch (error: any) {
     console.error('[updateProfile Error]', error);
@@ -418,46 +463,17 @@ authRouter.post('/forgot-password', async (req: Request, res: Response): Promise
       });
     }
 
-    // 60-second cooldown check
-    const existingOtp = await Otp.findOne({ email: normalizedEmail, type: 'forgot-password' });
-    if (existingOtp && Date.now() - existingOtp.lastSentAt.getTime() < 60000) {
-      const waitSeconds = Math.ceil((60000 - (Date.now() - existingOtp.lastSentAt.getTime())) / 1000);
-      return res.status(429).json({
-        success: false,
-        message: `Please wait ${waitSeconds}s before requesting a new code.`,
-      });
-    }
-
-    const plainOtp = generateOtp();
-    const otpHash = await hashOtp(plainOtp);
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
-
-    await Otp.findOneAndUpdate(
-      { email: normalizedEmail, type: 'forgot-password' },
-      {
-        otpHash,
-        expiresAt,
-        attempts: 0,
-        isVerified: false,
-        verificationToken: null,
-        lastSentAt: new Date(),
-      },
-      { upsert: true, new: true }
+    return await issueAndSendOtp(
+      normalizedEmail,
+      'forgot-password',
+      res,
+      'A 6-digit recovery code has been sent to your registered email.'
     );
-
-    const mailResult = await sendOtpEmail(normalizedEmail, plainOtp, 'forgot-password');
-
-    return res.status(200).json({
-      success: true,
-      message: 'A 6-digit recovery code has been sent to your registered email.',
-      ...(!isProductionEnv() && mailResult.isDevMock
-        ? { isDevMock: true, devOtp: plainOtp }
-        : {}),
-    });
   } catch (error: any) {
     console.error('[forgot-password Error]', error);
+    const statusCode = error instanceof EmailDeliveryError ? error.statusCode : 500;
     const errorMessage = error?.message || 'Server error while processing recovery request.';
-    return res.status(500).json({ success: false, message: errorMessage });
+    return res.status(statusCode).json({ success: false, message: errorMessage });
   }
 });
 

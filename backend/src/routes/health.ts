@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { getDbStatus } from '../config/db';
-import { isGmailConfigured } from '../config/mailer';
+import { isEmailConfigured } from '../config/mailer';
 
 export const healthRouter = Router();
 
@@ -14,7 +14,8 @@ healthRouter.get('/', (req: Request, res: Response) => {
     service: 'RunWars Backend API',
     version: '1.0.0',
     uptime: Math.floor(process.uptime()),
-    gmailConfigured: isGmailConfigured(),
+    emailConfigured: isEmailConfigured(),
+    emailProvider: 'resend',
     timestamp: new Date().toISOString(),
   });
 });

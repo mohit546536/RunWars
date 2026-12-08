@@ -1,83 +1,221 @@
-import nodemailer from 'nodemailer';
+import { Resend } from 'resend';
 import { isProductionEnv } from './env';
 
 export interface SendOtpResult {
   sent: boolean;
   messageId?: string;
   isDevMock?: boolean;
+  provider: 'resend' | 'dev-mock';
 }
 
-const MAIL_PLACEHOLDERS = new Set([
-  'your_email@gmail.com',
-  'your_16_char_gmail_app_password',
-  'your_smtp_user',
-  'your_smtp_password',
-  'replace_with_gmail_address',
-  'replace_with_app_password',
+export class EmailDeliveryError extends Error {
+  statusCode: number;
+  providerErrorCode?: string;
+  retryable: boolean;
+
+  constructor(
+    message: string,
+    statusCode: number = 502,
+    providerErrorCode?: string,
+    retryable: boolean = false
+  ) {
+    super(message);
+    this.name = 'EmailDeliveryError';
+    this.statusCode = statusCode;
+    this.providerErrorCode = providerErrorCode;
+    this.retryable = retryable;
+  }
+}
+
+const RESEND_TESTING_SENDER = 'onboarding@resend.dev';
+const SIMPLE_EMAIL_REGEX = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const DISPLAY_SENDER_REGEX = /^.+<\s*([^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)\s*>$/;
+
+const MAIL_PLACEHOLDER_KEYS = new Set([
+  're_replace_with_your_api_key',
+  'replace_with_resend_api_key',
+  'your_resend_api_key',
+  're_xxxxxxxxx',
+  're_123456789',
 ]);
 
-function getMailConfig() {
-  const host = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
-  const port = Number(process.env.SMTP_PORT) || 465;
-  const secureEnv = process.env.SMTP_SECURE?.trim().toLowerCase();
-  const secure = secureEnv ? secureEnv === 'true' : port === 465;
-  const user = process.env.SMTP_USER?.trim() || process.env.GMAIL_USER?.trim() || '';
-  const pass = process.env.SMTP_PASS?.trim() || process.env.GMAIL_APP_PASSWORD?.trim() || '';
-  const fromAddress = process.env.SMTP_FROM?.trim() || user;
+const MAIL_PLACEHOLDER_FROMS = new Set([
+  'your_verified_sender@yourdomain.com',
+  'noreply@yourdomain.com',
+  'replace_with_sender_email',
+  'your_email@gmail.com',
+]);
 
-  return { host, port, secure, user, pass, fromAddress };
+interface ResendMailConfig {
+  apiKey: string;
+  rawFrom: string;
+  fromAddress: string;
+  senderEmail: string;
+  hasValidFrom: boolean;
+  isUsingDefaultFrom: boolean;
+  isTestingSender: boolean;
+}
+
+function extractSenderEmail(sender: string): string | null {
+  const trimmed = sender.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const displayMatch = DISPLAY_SENDER_REGEX.exec(trimmed);
+  if (displayMatch) {
+    return displayMatch[1].trim().toLowerCase();
+  }
+
+  if (SIMPLE_EMAIL_REGEX.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+
+  return null;
+}
+
+function formatFromAddress(sender: string): string {
+  const trimmed = sender.trim();
+  if (DISPLAY_SENDER_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+  return `RunWars <${trimmed}>`;
+}
+
+function getResendConfig(): ResendMailConfig {
+  const apiKey = process.env.RESEND_API_KEY?.trim() || '';
+  const rawFrom = process.env.RESEND_FROM_EMAIL?.trim() || '';
+  const isUsingDefaultFrom = !rawFrom;
+  const candidateFrom = rawFrom || RESEND_TESTING_SENDER;
+  const senderEmail = extractSenderEmail(candidateFrom) || '';
+  const isPlaceholderFrom =
+    MAIL_PLACEHOLDER_FROMS.has(candidateFrom.toLowerCase()) ||
+    MAIL_PLACEHOLDER_FROMS.has(senderEmail);
+  const hasValidFrom = Boolean(senderEmail) && !isPlaceholderFrom;
+  const fromAddress = hasValidFrom ? formatFromAddress(candidateFrom) : '';
+  const isTestingSender = senderEmail === RESEND_TESTING_SENDER;
+
+  return {
+    apiKey,
+    rawFrom,
+    fromAddress,
+    senderEmail,
+    hasValidFrom,
+    isUsingDefaultFrom,
+    isTestingSender,
+  };
 }
 
 /**
- * Checks whether valid SMTP / Gmail credentials are provided in the environment.
+ * Checks whether a valid Resend API key and sender configuration are provided in the environment.
  */
-export function isGmailConfigured(): boolean {
-  const { user, pass } = getMailConfig();
+export function isEmailConfigured(): boolean {
+  const { apiKey, hasValidFrom } = getResendConfig();
   return Boolean(
-    user &&
-      pass &&
-      !MAIL_PLACEHOLDERS.has(user) &&
-      !MAIL_PLACEHOLDERS.has(pass)
+    apiKey &&
+      !MAIL_PLACEHOLDER_KEYS.has(apiKey.toLowerCase()) &&
+      hasValidFrom
   );
 }
 
 /**
- * Creates Nodemailer SMTP transporter if credentials exist.
+ * Checks whether the configured sender address is Resend's onboarding@resend.dev testing sender.
  */
-function getTransporter() {
-  if (!isGmailConfigured()) {
-    return null;
+export function isUsingResendTestingSender(): boolean {
+  const { isTestingSender } = getResendConfig();
+  return isTestingSender;
+}
+
+function mapResendApiError(
+  error: { name?: string; statusCode?: number | null; message?: string },
+  isTestingSender: boolean
+): EmailDeliveryError {
+  const code = error.name || 'resend_api_error';
+  const rawMessage = error.message || 'Unknown Resend API error.';
+  const normalizedMsg = rawMessage.toLowerCase();
+
+  const isTestingRestriction =
+    isTestingSender &&
+    (error.statusCode === 403 ||
+      normalizedMsg.includes('testing emails') ||
+      normalizedMsg.includes('verify a domain') ||
+      normalizedMsg.includes('only send testing'));
+
+  if (isTestingRestriction) {
+    return new EmailDeliveryError(
+      'Email delivery was rejected by Resend testing-sender restrictions. While using onboarding@resend.dev, emails can only be delivered to your verified Resend account email until a custom sending domain is verified in RESEND_FROM_EMAIL.',
+      502,
+      code,
+      false
+    );
   }
 
-  const { host, port, secure, user, pass } = getMailConfig();
+  if (code === 'rate_limit_exceeded' || error.statusCode === 429) {
+    return new EmailDeliveryError(
+      'Email service is temporarily rate-limited. Please wait a moment and try again.',
+      429,
+      code,
+      true
+    );
+  }
 
-  return nodemailer.createTransport({
-    host,
-    port,
-    secure,
-    auth: {
-      user,
-      pass,
-    },
-    connectionTimeout: 10000,
-    greetingTimeout: 10000,
-    ...(!isProductionEnv() && {
-      tls: {
-        rejectUnauthorized: false,
-      },
-    }),
-  });
+  if (code === 'daily_quota_exceeded' || code === 'monthly_quota_exceeded') {
+    return new EmailDeliveryError(
+      'Email service sending quota has been exceeded. Please try again later.',
+      503,
+      code,
+      false
+    );
+  }
+
+  if (
+    code === 'invalid_api_key' ||
+    code === 'missing_api_key' ||
+    code === 'restricted_api_key' ||
+    error.statusCode === 401
+  ) {
+    return new EmailDeliveryError(
+      'Email delivery service authentication failed on the server.',
+      502,
+      code,
+      false
+    );
+  }
+
+  if (
+    code === 'invalid_from_address' ||
+    code === 'validation_error' ||
+    code === 'invalid_parameter' ||
+    code === 'missing_required_field' ||
+    error.statusCode === 400 ||
+    error.statusCode === 422
+  ) {
+    return new EmailDeliveryError(
+      `Email delivery failed: ${rawMessage}`,
+      502,
+      code,
+      false
+    );
+  }
+
+  return new EmailDeliveryError(
+    `Email delivery failed: ${rawMessage}`,
+    502,
+    code,
+    error.statusCode === null || (typeof error.statusCode === 'number' && error.statusCode >= 500)
+  );
 }
 
 /**
- * Sends a 6-digit OTP email to the user.
+ * Sends a 6-digit OTP email to the user via the Resend HTTP API.
  */
 export async function sendOtpEmail(
   toEmail: string,
   otpCode: string,
   type: 'signup' | 'forgot-password'
 ): Promise<SendOtpResult> {
-  const transporter = getTransporter();
+  const cleanToEmail = toEmail.trim();
+  const config = getResendConfig();
 
   const isSignup = type === 'signup';
   const subject = isSignup
@@ -118,45 +256,107 @@ export async function sendOtpEmail(
     </div>
   `;
 
-  if (!transporter) {
+  const textContent = [
+    'RunWars - Gamified GPS Fitness & Training',
+    '',
+    titleText,
+    actionText,
+    '',
+    `Verification Code: ${otpCode}`,
+    'This code will expire in 5 minutes.',
+    '',
+    'If you did not request this verification code, please ignore this email. Never share your verification code with anyone.',
+  ].join('\n');
+
+  const hasValidKey = Boolean(
+    config.apiKey && !MAIL_PLACEHOLDER_KEYS.has(config.apiKey.toLowerCase())
+  );
+
+  if (!hasValidKey) {
     if (isProductionEnv()) {
-      throw new Error(
-        'Email delivery service is not configured on the server. Configure SMTP/Gmail credentials in environment variables.'
+      throw new EmailDeliveryError(
+        'Email delivery service is not configured on the server. Set RESEND_API_KEY and RESEND_FROM_EMAIL in environment variables.',
+        503,
+        'email_not_configured',
+        false
       );
     }
 
-    // In local development without SMTP credentials, allow OTP flow testing with logged dev code
+    // In local development without RESEND_API_KEY, allow OTP flow testing with logged dev code
     console.warn('\n======================================================');
-    console.warn('⚠️  [SMTP / GMAIL CREDENTIALS NOT CONFIGURED IN backend/.env]');
-    console.warn(`Target Email: ${toEmail}`);
+    console.warn('⚠️  [RESEND_API_KEY NOT CONFIGURED IN backend/.env]');
+    console.warn(`Target Email: ${cleanToEmail}`);
     console.warn(`Type: ${type}`);
     console.warn(`🔑 Generated OTP Code: >>> [ ${otpCode} ] <<<`);
     console.warn('------------------------------------------------------');
-    console.warn('Set GMAIL_USER + GMAIL_APP_PASSWORD or SMTP_HOST/PORT/USER/PASS in backend/.env');
+    console.warn('Set RESEND_API_KEY and RESEND_FROM_EMAIL (e.g. onboarding@resend.dev) in backend/.env');
     console.warn('======================================================\n');
 
-    return { sent: false, isDevMock: true };
+    return { sent: false, isDevMock: true, provider: 'dev-mock' };
   }
 
-  const { fromAddress } = getMailConfig();
+  if (!config.hasValidFrom) {
+    throw new EmailDeliveryError(
+      'Invalid RESEND_FROM_EMAIL configuration on the server. Provide a valid sender email address or onboarding@resend.dev.',
+      500,
+      'invalid_from_config',
+      false
+    );
+  }
+
+  if (config.isUsingDefaultFrom) {
+    console.warn(
+      '⚠️  [Resend Config] RESEND_FROM_EMAIL is unset; defaulting to onboarding@resend.dev testing sender.'
+    );
+  }
+
+  const resend = new Resend(config.apiKey);
 
   try {
-    const info = await transporter.sendMail({
-      from: `"RunWars Fitness" <${fromAddress}>`,
-      to: toEmail,
+    const { data, error } = await resend.emails.send({
+      from: config.fromAddress,
+      to: [cleanToEmail],
       subject,
       html: htmlContent,
+      text: textContent,
     });
 
-    console.log(`\n======================================================`);
-    console.log(`✉️  [Gmail Sent] Verification email delivered to ${toEmail}`);
-    console.log(`📡 Message ID: ${info.messageId}`);
-    console.log(`======================================================\n`);
+    if (error) {
+      const mapped = mapResendApiError(error, config.isTestingSender);
+      console.error('\n❌ [Resend API Error]', {
+        name: error.name,
+        statusCode: error.statusCode,
+        message: error.message,
+      });
+      throw mapped;
+    }
 
-    return { sent: true, messageId: info.messageId };
-  } catch (error: any) {
-    console.error('\n❌ [Gmail SMTP Error]', error.message);
-    throw new Error(`Gmail SMTP delivery failed: ${error.message}`);
+    if (!data?.id) {
+      throw new EmailDeliveryError(
+        'Resend email API did not return a delivery message ID.',
+        502,
+        'missing_message_id',
+        true
+      );
+    }
+
+    console.log('\n======================================================');
+    console.log(`✉️  [Resend Sent] Verification email queued for ${cleanToEmail}`);
+    console.log(`📡 Message ID: ${data.id}`);
+    console.log('======================================================\n');
+
+    return { sent: true, messageId: data.id, provider: 'resend' };
+  } catch (err: any) {
+    if (err instanceof EmailDeliveryError) {
+      throw err;
+    }
+
+    console.error('\n❌ [Resend Delivery Failure]', err?.message || 'Unexpected email delivery failure.');
+    throw new EmailDeliveryError(
+      `Email delivery failed: ${err?.message || 'Unexpected error contacting Resend API.'}`,
+      502,
+      'resend_unexpected_error',
+      true
+    );
   }
 }
-

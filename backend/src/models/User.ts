@@ -1,11 +1,16 @@
 import mongoose, { Document, Schema } from 'mongoose';
 
+export const VALID_GENDERS = ['Male', 'Female', 'Other', 'Prefer not to say'] as const;
+export type UserGender = (typeof VALID_GENDERS)[number];
+
 export interface IUser extends Document {
   fullName: string;
   username: string;
   email: string;
   passwordHash: string;
   isVerified: boolean;
+  age?: number;
+  gender?: UserGender;
   bio?: string;
   avatarUrl?: string;
   privacySettings: {
@@ -52,6 +57,16 @@ const UserSchema = new Schema<IUser>(
     isVerified: {
       type: Boolean,
       default: false,
+    },
+    // Optional in schema so pre-existing Atlas accounts remain valid until profile completion
+    age: {
+      type: Number,
+      min: 1,
+      max: 120,
+    },
+    gender: {
+      type: String,
+      enum: VALID_GENDERS,
     },
     bio: {
       type: String,
