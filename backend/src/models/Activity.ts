@@ -8,6 +8,7 @@ export interface IActivity extends Document {
   calories: number;
   avgPace: string;
   routeCoordinates?: { latitude: number; longitude: number }[];
+  source?: 'gps' | 'manual';
   territoryEvaluated?: boolean;
   completedAt: Date;
   createdAt: Date;
@@ -55,6 +56,11 @@ const ActivitySchema = new Schema<IActivity>(
         longitude: Number,
       },
     ],
+    source: {
+      type: String,
+      enum: ['gps', 'manual'],
+      default: 'gps',
+    },
     territoryEvaluated: {
       type: Boolean,
       default: false,

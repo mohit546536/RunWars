@@ -16,6 +16,16 @@ import { leaderboardRouter } from './routes/leaderboard';
 import { territoryRouter } from './routes/territory';
 import { runnersRouter } from './routes/runners';
 import { eventsRouter } from './routes/events';
+import { pointsRouter } from './routes/points';
+import { streakRouter } from './routes/streak';
+import { notificationsRouter } from './routes/notifications';
+import { adminRouter } from './routes/admin';
+import { ensurePrimaryAdminRole } from './config/adminSetup';
+import {
+  syncEventLifecycles,
+  startEventScheduler,
+  stopEventScheduler,
+} from './services/eventLifecycleService';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { isEmailConfigured } from './config/mailer';
 
@@ -72,6 +82,10 @@ app.use('/api/leaderboard', leaderboardRouter);
 app.use('/api/territories', territoryRouter);
 app.use('/api/runners', runnersRouter);
 app.use('/api/events', eventsRouter);
+app.use('/api/points', pointsRouter);
+app.use('/api/streak', streakRouter);
+app.use('/api/notifications', notificationsRouter);
+app.use('/api/admin', adminRouter);
 
 // 404 & Centralized Error Handlers
 app.use(notFoundHandler);
@@ -83,6 +97,24 @@ async function startServer(port: number = PORT): Promise<any> {
     const mailConfigured = isEmailConfigured();
     validateProductionEnv(mailConfigured);
     await connectDB();
+
+    try {
+      const adminStatus = await ensurePrimaryAdminRole();
+      console.log(
+        `🛡️  Primary Admin Check: ${adminStatus.email} -> ${
+          adminStatus.found
+            ? adminStatus.updated
+              ? 'PROMOTED TO ADMIN'
+              : 'ADMIN ACTIVE'
+            : 'NOT REGISTERED YET'
+        }`
+      );
+    } catch (adminErr: any) {
+      console.error('[PrimaryAdminSetup Warning]', adminErr?.message || adminErr);
+    }
+
+    await syncEventLifecycles();
+    startEventScheduler();
 
     const server = app.listen(port, HOST, () => {
       console.log(`\n======================================================`);
@@ -105,6 +137,7 @@ async function startServer(port: number = PORT): Promise<any> {
 
     const shutdown = (signal: string) => {
       console.log(`[Shutdown] Received ${signal}, closing RunWars server...`);
+      stopEventScheduler();
       server.close(async () => {
         try {
           await mongoose.connection.close();

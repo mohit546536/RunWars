@@ -3,11 +3,15 @@ import mongoose, { Document, Schema } from 'mongoose';
 export const VALID_GENDERS = ['Male', 'Female', 'Other', 'Prefer not to say'] as const;
 export type UserGender = (typeof VALID_GENDERS)[number];
 
+export const VALID_USER_ROLES = ['user', 'admin'] as const;
+export type UserRole = (typeof VALID_USER_ROLES)[number];
+
 export interface IUser extends Document {
   fullName: string;
   username: string;
   email: string;
   passwordHash: string;
+  role: UserRole;
   isVerified: boolean;
   age?: number;
   gender?: UserGender;
@@ -53,6 +57,12 @@ const UserSchema = new Schema<IUser>(
     passwordHash: {
       type: String,
       required: true,
+    },
+    role: {
+      type: String,
+      enum: VALID_USER_ROLES,
+      default: 'user',
+      index: true,
     },
     isVerified: {
       type: Boolean,

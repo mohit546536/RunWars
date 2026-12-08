@@ -2,6 +2,15 @@ import { Router, Response } from 'express';
 import mongoose from 'mongoose';
 import { requireAuth, AuthenticatedRequest } from '../middleware/authMiddleware';
 import { Activity } from '../models/Activity';
+import { recalculateTerritoriesForUser } from './territory';
+import {
+  processActivityForStreak,
+  recomputeStreakFromActivities,
+} from '../services/streakService';
+import {
+  evaluateActivityAgainstJoinedEvents,
+  recalculateEventsOnActivityDeleted,
+} from '../services/eventProgressService';
 
 export const activitiesRouter = Router();
 
@@ -200,11 +209,13 @@ activitiesRouter.get('/:id', async (req: AuthenticatedRequest, res: Response): P
  */
 activitiesRouter.post('/', async (req: AuthenticatedRequest, res: Response): Promise<any> => {
   try {
-    const { title, distanceKm, durationSeconds, calories, avgPace, routeCoordinates } = req.body;
+    const { title, distanceKm, durationSeconds, calories, avgPace, routeCoordinates, source } = req.body;
 
     if (typeof distanceKm !== 'number' || distanceKm < 0) {
       return res.status(400).json({ success: false, message: 'Valid distance in kilometers is required.' });
     }
+
+    const normalizedSource = source === 'manual' ? 'manual' : 'gps';
 
     const newActivity = await Activity.create({
       userId: req.userId,
@@ -214,16 +225,72 @@ activitiesRouter.post('/', async (req: AuthenticatedRequest, res: Response): Pro
       calories: Number(calories) || Math.round(distanceKm * 65), // approximate ~65 kcal/km running
       avgPace: avgPace || '0\'00"',
       routeCoordinates: routeCoordinates || [],
+      source: normalizedSource,
       completedAt: new Date(),
     });
+
+    const userIdStr = String(req.userId);
+    const [streakResult, eventUpdates] = await Promise.all([
+      processActivityForStreak(userIdStr, newActivity),
+      evaluateActivityAgainstJoinedEvents(userIdStr, newActivity),
+    ]);
 
     return res.status(201).json({
       success: true,
       message: 'Workout session recorded successfully.',
       activity: newActivity,
+      gamification: {
+        streak: streakResult,
+        eventUpdates,
+      },
     });
   } catch (error: any) {
     console.error('[saveActivity Error]', error);
     return res.status(500).json({ success: false, message: 'Server error saving workout.' });
+  }
+});
+
+/**
+ * 5. DELETE /api/activities/:id
+ * Deletes a single activity owned by the authenticated runner and recalculates affected territories.
+ */
+activitiesRouter.delete('/:id', async (req: AuthenticatedRequest, res: Response): Promise<any> => {
+  try {
+    const rawId = req.params.id;
+    const id = Array.isArray(rawId) ? rawId[0] : rawId;
+
+    if (!id || typeof id !== 'string' || !mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid activity identifier format.',
+      });
+    }
+
+    const deletedActivity = await Activity.findOneAndDelete({
+      _id: id,
+      userId: req.userId,
+    });
+
+    if (!deletedActivity) {
+      return res.status(404).json({
+        success: false,
+        message: 'Activity not found or does not belong to the current user.',
+      });
+    }
+
+    await Promise.all([
+      recalculateTerritoriesForUser(String(req.userId)),
+      recomputeStreakFromActivities(String(req.userId)),
+      recalculateEventsOnActivityDeleted(String(req.userId), String(deletedActivity._id)),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Activity deleted successfully.',
+      deletedId: String(deletedActivity._id),
+    });
+  } catch (error: any) {
+    console.error('[deleteActivity Error]', error);
+    return res.status(500).json({ success: false, message: 'Server error deleting workout.' });
   }
 });

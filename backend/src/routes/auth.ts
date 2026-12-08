@@ -32,6 +32,7 @@ function serializeUser(user: any) {
     profileComplete: Boolean(ageCheck.valid && validGender),
     bio: user.bio || '',
     avatarUrl: user.avatarUrl || '',
+    role: user.role === 'admin' ? 'admin' : 'user',
     privacySettings: user.privacySettings || { discoveryEnabled: false, showInLeaderboards: true },
     createdAt: user.createdAt,
   };
@@ -278,7 +279,7 @@ authRouter.post('/register', async (req: Request, res: Response): Promise<any> =
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
 
-    // Create user
+    // Create user (always force 'user' role on public registration; never trust request role)
     const newUser = await User.create({
       fullName: fullName.trim(),
       username: normalizedUsername,
@@ -286,6 +287,7 @@ authRouter.post('/register', async (req: Request, res: Response): Promise<any> =
       passwordHash,
       age: ageValidation.value,
       gender,
+      role: 'user',
       isVerified: true,
     });
 

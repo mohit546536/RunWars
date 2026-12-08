@@ -44,3 +44,29 @@ export async function requireAuth(
     });
   }
 }
+
+/**
+ * Server-side Role-Based Access Control guard.
+ * Relies strictly on the live database user record attached by requireAuth.
+ */
+export function requireAdmin(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): any {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: 'Authentication required.',
+    });
+  }
+
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({
+      success: false,
+      message: 'Administrator access required.',
+    });
+  }
+
+  next();
+}

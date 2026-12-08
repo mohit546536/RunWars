@@ -12,7 +12,9 @@
     "dev": "tsx watch src/index.ts",
     "dev:ts-node": "ts-node src/index.ts",
     "test": "node dist/test-auth.js && node dist/test-api-http.js",
-    "test:unit": "node tests/test-gps-territory.js"
+    "test:unit": "node tests/test-gps-territory.js",
+    "test:events": "node dist/test-events-gamification.js",
+    "setup:admin": "tsx src/scripts/promoteAdmin.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
