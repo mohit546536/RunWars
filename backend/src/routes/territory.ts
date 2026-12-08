@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import mongoose from 'mongoose';
+import { MultiPolygon } from 'polygon-clipping';
 import { requireAuth, AuthenticatedRequest } from '../middleware/authMiddleware';
 import { Territory } from '../models/Territory';
 import { Activity } from '../models/Activity';
@@ -7,52 +8,71 @@ import { User } from '../models/User';
 import {
   MIN_TERRITORY_RUN_DISTANCE_KM,
   buildProportionalRouteTerritory,
-  extractTraversedCells,
-  latLngToCellId,
   validateRunForTerritory,
 } from '../utils/geoGrid';
+import {
+  MIN_TERRITORY_AREA_KM2,
+  buildTerritoryMetrics,
+  calculateMultiPolygonAreaKm2,
+  differenceMultiPolygons,
+  extractMultiPolygonFromRecord,
+  intersectAreaKm2,
+  multiPolygonFromLatLngBoundary,
+  multiPolygonIntersectsViewport,
+  unionMultiPolygons,
+} from '../utils/territoryGeometry';
 
 export const territoryRouter = Router();
 
+export function getUserTerritoryCellId(userId: string): string {
+  return `user_${userId}`;
+}
+
 /**
- * Normalizes territory records so boundary is guaranteed to be an array of { latitude, longitude }
- * Compatible with both GeoJSON and direct coordinate arrays.
+ * Serializes territory write operations (claim, auto-sync, legacy consolidation, deletion recalculation)
+ * so concurrent requests never race or produce duplicate territory records for the same owner.
+ */
+let territoryMutationChain: Promise<void> = Promise.resolve();
+function withTerritoryLock<T>(fn: () => Promise<T>): Promise<T> {
+  const result = territoryMutationChain.then(fn, fn);
+  territoryMutationChain = result.then(
+    () => undefined,
+    () => undefined
+  );
+  return result;
+}
+
+/**
+ * Normalizes a Territory record for API clients with full MultiPolygon geometry,
+ * polygons[], primary boundary[], interior anchor center, and cumulative areaKm2.
  */
 function formatTerritoryForClient(t: any) {
-  let boundary: { latitude: number; longitude: number }[] = [];
-  if (Array.isArray(t.boundary)) {
-    boundary = t.boundary
-      .filter((p: any) => p && typeof p.latitude === 'number' && typeof p.longitude === 'number' && !isNaN(p.latitude) && !isNaN(p.longitude))
-      .map((p: any) => ({ latitude: Number(p.latitude), longitude: Number(p.longitude) }));
-  } else if (
-    t.boundary &&
-    t.boundary.type === 'Polygon' &&
-    Array.isArray(t.boundary.coordinates) &&
-    Array.isArray(t.boundary.coordinates[0])
-  ) {
-    boundary = t.boundary.coordinates[0]
-      .filter((pt: any) => Array.isArray(pt) && typeof pt[1] === 'number' && typeof pt[0] === 'number')
-      .map((pt: any) => ({ latitude: Number(pt[1]), longitude: Number(pt[0]) }));
-  }
+  const multiPoly = extractMultiPolygonFromRecord(t);
+  const metrics = buildTerritoryMetrics(multiPoly);
 
-  const center =
+  const fallbackCenter =
     t.center && typeof t.center.latitude === 'number' && typeof t.center.longitude === 'number'
       ? { latitude: Number(t.center.latitude), longitude: Number(t.center.longitude) }
-      : boundary.length > 0
-        ? {
-            latitude: boundary.reduce((acc, p) => acc + p.latitude, 0) / boundary.length,
-            longitude: boundary.reduce((acc, p) => acc + p.longitude, 0) / boundary.length,
-          }
-        : { latitude: 28.6139, longitude: 77.2090 };
+      : { latitude: 28.6139, longitude: 77.209 };
 
   return {
     _id: String(t._id),
-    cellId: t.cellId || t.code || `cell_${String(t._id)}`,
+    cellId:
+      t.cellId ||
+      (t.ownerId ? getUserTerritoryCellId(String(t.ownerId)) : `cell_${String(t._id)}`),
     ownerId: t.ownerId ? String(t.ownerId) : '',
     ownerName: t.ownerName || t.name || 'Unclaimed',
     ownerUsername: t.ownerUsername || 'unclaimed',
-    center,
-    boundary,
+    center: metrics ? metrics.center : fallbackCenter,
+    boundary: metrics ? metrics.boundary : [],
+    polygons: metrics ? metrics.polygons : [],
+    ...(metrics ? { geometry: metrics.geometry } : {}),
+    areaKm2: metrics
+      ? metrics.areaKm2
+      : typeof t.areaKm2 === 'number' && Number.isFinite(t.areaKm2)
+        ? t.areaKm2
+        : null,
+    polygonsCount: metrics ? metrics.polygonsCount : Number(t.polygonsCount || 0),
     score: t.score || 100,
     defenseCount: t.defenseCount || 0,
     capturedAt: t.capturedAt || t.updatedAt || t.createdAt || new Date(),
@@ -60,193 +80,417 @@ function formatTerritoryForClient(t: any) {
 }
 
 /**
- * Computes genuine geodesic polygon area in km² from verified boundary points.
- * Returns null if boundary has fewer than 3 unique points (never invents area).
+ * Idempotently merges any legacy multi-document territories belonging to the same user
+ * into that user's single logical territory (`user_<ownerId>`), preserving all captured land,
+ * score, and defense history without deleting user activities.
  */
-function calculateTerritoryAreaKm2(boundary: { latitude: number; longitude: number }[]): number | null {
-  if (!Array.isArray(boundary) || boundary.length < 3) return null;
-  const ring = boundary.filter(
-    (p) =>
-      p &&
-      typeof p.latitude === 'number' &&
-      typeof p.longitude === 'number' &&
-      Number.isFinite(p.latitude) &&
-      Number.isFinite(p.longitude)
-  );
-  if (ring.length < 3) return null;
+async function consolidateLegacyTerritories(): Promise<void> {
+  const allDocs = await Territory.find({ ownerId: { $ne: null } })
+    .sort({ capturedAt: 1, createdAt: 1 })
+    .lean();
 
-  const lat0Deg = ring.reduce((acc, p) => acc + p.latitude, 0) / ring.length;
-  const lng0Deg = ring.reduce((acc, p) => acc + p.longitude, 0) / ring.length;
-  const lat0Rad = (lat0Deg * Math.PI) / 180;
+  if (allDocs.length === 0) return;
 
-  const metersPerDegLat =
-    111132.92 - 559.82 * Math.cos(2 * lat0Rad) + 1.175 * Math.cos(4 * lat0Rad);
-  const metersPerDegLng =
-    111412.84 * Math.cos(lat0Rad) - 93.5 * Math.cos(3 * lat0Rad);
-
-  const pts = ring.map((p) => ({
-    x: (p.longitude - lng0Deg) * metersPerDegLng,
-    y: (p.latitude - lat0Deg) * metersPerDegLat,
-  }));
-
-  let doubleAreaM2 = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const cur = pts[i];
-    const next = pts[(i + 1) % pts.length];
-    doubleAreaM2 += cur.x * next.y - next.x * cur.y;
+  const docsByOwner = new Map<string, any[]>();
+  for (const doc of allDocs) {
+    if (!doc?.ownerId) continue;
+    const uid = String(doc.ownerId);
+    const list = docsByOwner.get(uid) || [];
+    list.push(doc);
+    docsByOwner.set(uid, list);
   }
 
-  const areaKm2 = Math.abs(doubleAreaM2) / 2_000_000;
-  return Number.isFinite(areaKm2) && areaKm2 > 0 ? areaKm2 : null;
+  for (const [uid, docs] of docsByOwner.entries()) {
+    const canonicalCellId = getUserTerritoryCellId(uid);
+    const alreadyCanonical =
+      docs.length === 1 &&
+      docs[0].cellId === canonicalCellId &&
+      docs[0].geometry?.type === 'MultiPolygon' &&
+      Array.isArray(docs[0].geometry?.coordinates) &&
+      docs[0].geometry.coordinates.length > 0 &&
+      typeof docs[0].areaKm2 === 'number';
+
+    if (alreadyCanonical) {
+      continue;
+    }
+
+    const geoms: MultiPolygon[] = docs
+      .map(extractMultiPolygonFromRecord)
+      .filter((g) => g.length > 0);
+
+    const merged = unionMultiPolygons(geoms);
+    const metrics = buildTerritoryMetrics(merged);
+
+    if (!metrics) {
+      await Territory.deleteMany({ ownerId: docs[0].ownerId });
+      continue;
+    }
+
+    const latestDoc = [...docs].sort(
+      (a, b) =>
+        new Date(b.capturedAt || b.updatedAt || b.createdAt || 0).getTime() -
+        new Date(a.capturedAt || a.updatedAt || a.createdAt || 0).getTime()
+    )[0];
+
+    const totalScore = Math.max(
+      100,
+      docs.reduce((acc, d) => acc + Number(d.score || 100), 0)
+    );
+    const totalDefenseCount = Math.max(
+      1,
+      docs.reduce((acc, d) => acc + Number(d.defenseCount || 1), 0)
+    );
+
+    // Ensure cellId uniqueness cleanly before updating
+    const existingCanonical = docs.find((d) => d.cellId === canonicalCellId);
+    if (existingCanonical) {
+      await Territory.updateOne(
+        { _id: existingCanonical._id },
+        {
+          $set: {
+            cellId: canonicalCellId,
+            ownerId: latestDoc.ownerId,
+            ownerName: latestDoc.ownerName || 'Runner',
+            ownerUsername: latestDoc.ownerUsername || 'runner',
+            center: metrics.center,
+            boundary: metrics.boundary,
+            geometry: metrics.geometry,
+            areaKm2: metrics.areaKm2,
+            polygonsCount: metrics.polygonsCount,
+            score: totalScore,
+            defenseCount: totalDefenseCount,
+            capturedAt: latestDoc.capturedAt || new Date(),
+            lastActivityId: latestDoc.lastActivityId,
+          },
+        }
+      );
+      await Territory.deleteMany({
+        ownerId: latestDoc.ownerId,
+        _id: { $ne: existingCanonical._id },
+      });
+    } else {
+      await Territory.create({
+        cellId: canonicalCellId,
+        ownerId: latestDoc.ownerId,
+        ownerName: latestDoc.ownerName || 'Runner',
+        ownerUsername: latestDoc.ownerUsername || 'runner',
+        center: metrics.center,
+        boundary: metrics.boundary,
+        geometry: metrics.geometry,
+        areaKm2: metrics.areaKm2,
+        polygonsCount: metrics.polygonsCount,
+        score: totalScore,
+        defenseCount: totalDefenseCount,
+        capturedAt: latestDoc.capturedAt || new Date(),
+        lastActivityId: latestDoc.lastActivityId,
+      });
+      await Territory.deleteMany({
+        ownerId: latestDoc.ownerId,
+        cellId: { $ne: canonicalCellId },
+      });
+    }
+  }
 }
 
-let activeSyncPromise: Promise<void> | null = null;
-
 /**
- * Evaluates a single valid Activity against the runner's qualifying runs in the traversed
- * neighborhood sector and creates/updates a real GPS-anchored proportional Territory polygon.
+ * Evaluates a single valid Activity against the runner's unified territory:
+ * - Builds the newly captured polygon around this run's genuine GPS coordinates.
+ * - Preserves rival ownership and subtracts conquered overlaps from rivals.
+ * - Creates or expands/merges the runner's single logical Territory (maintaining disconnected
+ *   islands as a MultiPolygon inside the same record).
  */
-async function evaluateActivityToProportionalTerritory(activity: any, user: any): Promise<{
+async function evaluateActivityToUnifiedTerritory(activity: any, user: any): Promise<{
   claimedCount: number;
   conqueredCount: number;
   reinforcedCount: number;
   pointsEarned: number;
   territories: any[];
 }> {
+  const uid = String(user._id);
+  const canonicalCellId = getUserTerritoryCellId(uid);
   const route = Array.isArray(activity.routeCoordinates) ? activity.routeCoordinates : [];
-  const traversedBaseCells = extractTraversedCells(route);
-  const firstValidPt = route.find(
-    (p: any) => p && typeof p.latitude === 'number' && typeof p.longitude === 'number'
-  );
-  const anchorBaseCellId =
-    traversedBaseCells[0] ||
-    (firstValidPt ? latLngToCellId(firstValidPt.latitude, firstValidPt.longitude) : null);
+  const proportional = buildProportionalRouteTerritory(route, activity.distanceKm, uid);
 
-  if (!anchorBaseCellId) {
-    return { claimedCount: 0, conqueredCount: 0, reinforcedCount: 0, pointsEarned: 0, territories: [] };
-  }
-
-  // Gather all qualifying runs by this same user inside this neighborhood grid sector
-  // so multiple valid micro-runs accumulate proportionally into their real route polygon.
-  const userRuns = await Activity.find({
-    userId: user._id,
-    completedAt: { $ne: null },
-    distanceKm: { $gte: MIN_TERRITORY_RUN_DISTANCE_KM },
-  })
-    .sort({ completedAt: 1 })
-    .lean();
-
-  const matchingRuns = userRuns.filter((run: any) => {
-    if (String(run._id) === String(activity._id)) return true;
-    const isAlreadyOrNowValid =
-      Boolean(run.territoryEvaluated) ||
-      validateRunForTerritory({
-        distanceKm: run.distanceKm,
-        durationSeconds: run.durationSeconds,
-        routeCoordinates: run.routeCoordinates,
-      }).isValid;
-    if (!isAlreadyOrNowValid) return false;
-    const pts = Array.isArray(run.routeCoordinates) ? run.routeCoordinates : [];
-    return pts.some(
-      (pt: any) =>
-        pt &&
-        typeof pt.latitude === 'number' &&
-        typeof pt.longitude === 'number' &&
-        latLngToCellId(pt.latitude, pt.longitude) === anchorBaseCellId
-    );
-  });
-
-  const combinedCoords: { latitude: number; longitude: number }[] = [];
-  let combinedDistanceKm = 0;
-  for (const r of matchingRuns) {
-    combinedDistanceKm += Number(r.distanceKm || 0);
-    if (Array.isArray(r.routeCoordinates)) {
-      for (const pt of r.routeCoordinates) {
-        if (
-          pt &&
-          typeof pt.latitude === 'number' &&
-          typeof pt.longitude === 'number' &&
-          Number.isFinite(pt.latitude) &&
-          Number.isFinite(pt.longitude)
-        ) {
-          combinedCoords.push({ latitude: pt.latitude, longitude: pt.longitude });
-        }
-      }
-    }
-  }
-
-  const proportional = buildProportionalRouteTerritory(
-    combinedCoords,
-    combinedDistanceKm,
-    String(user._id)
-  );
   if (!proportional) {
     return { claimedCount: 0, conqueredCount: 0, reinforcedCount: 0, pointsEarned: 0, territories: [] };
   }
 
-  const sectorCellId = `${anchorBaseCellId}_u_${String(user._id)}`;
+  const runMultiPoly = multiPolygonFromLatLngBoundary(proportional.boundary);
+  if (runMultiPoly.length === 0) {
+    return { claimedCount: 0, conqueredCount: 0, reinforcedCount: 0, pointsEarned: 0, territories: [] };
+  }
+
+  // Ensure no legacy duplicates remain before evaluating ownership changes
+  await consolidateLegacyTerritories();
+
+  // 1. Handle rival ownership and takeover where newly captured geometry overlaps another player
+  const rivals = await Territory.find({ ownerId: { $ne: user._id } });
+  let conqueredCount = 0;
+
+  for (const rival of rivals) {
+    if (!rival.ownerId) continue;
+    const rivalGeom = extractMultiPolygonFromRecord(rival);
+    if (rivalGeom.length === 0) continue;
+
+    const overlapArea = intersectAreaKm2(rivalGeom, runMultiPoly);
+    if (overlapArea <= MIN_TERRITORY_AREA_KM2) {
+      continue;
+    }
+
+    conqueredCount += 1;
+    const remainingRivalGeom = differenceMultiPolygons(rivalGeom, [runMultiPoly]);
+    const remainingMetrics = buildTerritoryMetrics(remainingRivalGeom);
+
+    if (remainingMetrics && remainingMetrics.areaKm2 >= MIN_TERRITORY_AREA_KM2) {
+      rival.center = remainingMetrics.center;
+      rival.boundary = remainingMetrics.boundary;
+      rival.geometry = remainingMetrics.geometry;
+      rival.areaKm2 = remainingMetrics.areaKm2;
+      rival.polygonsCount = remainingMetrics.polygonsCount;
+      await rival.save();
+    } else {
+      await Territory.deleteOne({ _id: rival._id });
+    }
+  }
+
+  // 2. Create or update the runner's ONE logical Territory
   const ownerDisplayName = user.fullName || user.name || 'Runner';
   const ownerHandle =
     user.username || (user.email && String(user.email).includes('@') ? String(user.email).split('@')[0] : 'runner');
-  const existingTerritory = await Territory.findOne({ cellId: sectorCellId });
+
+  const existingMine = await Territory.findOne({ ownerId: user._id });
 
   let claimedCount = 0;
   let reinforcedCount = 0;
   let pointsEarned = 0;
   let savedTerritory: any;
 
-  if (!existingTerritory) {
+  if (!existingMine) {
+    const metrics = buildTerritoryMetrics(runMultiPoly);
+    if (!metrics) {
+      return { claimedCount: 0, conqueredCount: 0, reinforcedCount: 0, pointsEarned: 0, territories: [] };
+    }
+
+    claimedCount = 1;
+    pointsEarned = 100 + conqueredCount * 150;
+
     savedTerritory = await Territory.create({
-      cellId: sectorCellId,
+      cellId: canonicalCellId,
       ownerId: user._id,
       ownerName: ownerDisplayName,
       ownerUsername: ownerHandle,
-      center: proportional.center,
-      boundary: proportional.boundary,
-      score: 100,
+      center: metrics.center,
+      boundary: metrics.boundary,
+      geometry: metrics.geometry,
+      areaKm2: metrics.areaKm2,
+      polygonsCount: metrics.polygonsCount,
+      score: pointsEarned,
       defenseCount: 1,
       capturedAt: activity.completedAt || new Date(),
       lastActivityId: activity._id,
     });
-    claimedCount = 1;
-    pointsEarned = 100;
   } else {
-    existingTerritory.ownerName = ownerDisplayName;
-    existingTerritory.ownerUsername = ownerHandle;
-    existingTerritory.center = proportional.center;
-    existingTerritory.boundary = proportional.boundary;
-    existingTerritory.defenseCount += 1;
-    existingTerritory.score += 25;
-    existingTerritory.capturedAt = activity.completedAt || new Date();
-    existingTerritory.lastActivityId = activity._id as any;
-    await existingTerritory.save();
-    savedTerritory = existingTerritory;
+    const existingGeom = extractMultiPolygonFromRecord(existingMine);
+    const mergedGeom = unionMultiPolygons([existingGeom, runMultiPoly]);
+    const metrics = buildTerritoryMetrics(mergedGeom);
+
+    if (!metrics) {
+      return { claimedCount: 0, conqueredCount: 0, reinforcedCount: 0, pointsEarned: 0, territories: [] };
+    }
+
     reinforcedCount = 1;
-    pointsEarned = 25;
+    pointsEarned = 25 + conqueredCount * 150;
+
+    existingMine.cellId = canonicalCellId;
+    existingMine.ownerName = ownerDisplayName;
+    existingMine.ownerUsername = ownerHandle;
+    existingMine.center = metrics.center;
+    existingMine.boundary = metrics.boundary;
+    existingMine.geometry = metrics.geometry;
+    existingMine.areaKm2 = metrics.areaKm2;
+    existingMine.polygonsCount = metrics.polygonsCount;
+    existingMine.defenseCount += 1;
+    existingMine.score += pointsEarned;
+    existingMine.capturedAt = activity.completedAt || new Date();
+    existingMine.lastActivityId = activity._id as any;
+    await existingMine.save();
+    savedTerritory = existingMine;
   }
 
   await Activity.updateOne({ _id: activity._id }, { $set: { territoryEvaluated: true } });
 
   return {
     claimedCount,
-    conqueredCount: 0,
+    conqueredCount,
     reinforcedCount,
     pointsEarned,
-    territories: savedTerritory ? [savedTerritory] : [],
+    territories: savedTerritory ? [formatTerritoryForClient(savedTerritory)] : [],
   };
 }
 
 /**
- * Evaluates pending genuine completed activities belonging to registered RunWars users
- * so valid runs under the earlier 0.2 km cap produce real GPS-anchored territories cleanly.
+ * Rebuilds a single user's unified Territory cleanly from their remaining qualifying activities
+ * (used safely after activity deletion so deleted runs shrink or remove the user's owned territory
+ * without recreating duplicates or reclaiming land conquered later by rival players).
  */
-async function syncQualifyingActivitiesToTerritories(): Promise<void> {
-  if (activeSyncPromise) {
-    await activeSyncPromise;
+export async function recalculateTerritoriesForUser(userId: string): Promise<void> {
+  if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
     return;
   }
-  activeSyncPromise = (async () => {
+
+  return withTerritoryLock(async () => {
+    const user = await User.findById(userId).lean();
+    if (!user) {
+      return;
+    }
+
+    const uid = String(user._id);
+    const canonicalCellId = getUserTerritoryCellId(uid);
+    const ownerDisplayName = (user as any).fullName || (user as any).name || 'Runner';
+    const ownerHandle =
+      user.username ||
+      (user.email && String(user.email).includes('@') ? String(user.email).split('@')[0] : 'runner');
+
+    const remainingRuns = await Activity.find({
+      userId: user._id,
+      completedAt: { $ne: null },
+      distanceKm: { $gte: MIN_TERRITORY_RUN_DISTANCE_KM },
+    })
+      .sort({ completedAt: 1 })
+      .lean();
+
+    const validRuns: any[] = [];
+    for (const run of remainingRuns) {
+      const check = validateRunForTerritory({
+        distanceKm: run.distanceKm,
+        durationSeconds: run.durationSeconds,
+        routeCoordinates: run.routeCoordinates,
+      });
+      if (check.isValid) {
+        validRuns.push(run);
+      }
+    }
+
+    if (validRuns.length === 0) {
+      await Territory.deleteMany({ ownerId: user._id });
+      return;
+    }
+
+    // Preserve any land conquered more recently by rival players
+    const rivalTerritories = await Territory.find({ ownerId: { $ne: user._id } })
+      .select('geometry boundary capturedAt')
+      .lean();
+
+    const perRunGeoms: MultiPolygon[] = [];
+    const evaluatedActivityIds: any[] = [];
+
+    for (const run of validRuns) {
+      const route = Array.isArray(run.routeCoordinates) ? run.routeCoordinates : [];
+      const proportional = buildProportionalRouteTerritory(route, run.distanceKm, uid);
+      if (!proportional) continue;
+
+      let runGeom = multiPolygonFromLatLngBoundary(proportional.boundary);
+      if (runGeom.length === 0) continue;
+
+      const runTime = new Date(run.completedAt || run.createdAt || 0).getTime();
+      const newerRivalClips: MultiPolygon[] = [];
+      for (const rival of rivalTerritories) {
+        const rivalTime = new Date(rival.capturedAt || 0).getTime();
+        if (rivalTime > runTime) {
+          const rGeom = extractMultiPolygonFromRecord(rival);
+          if (rGeom.length > 0) newerRivalClips.push(rGeom);
+        }
+      }
+      if (newerRivalClips.length > 0) {
+        runGeom = differenceMultiPolygons(runGeom, newerRivalClips);
+      }
+
+      if (runGeom.length > 0) {
+        perRunGeoms.push(runGeom);
+        evaluatedActivityIds.push(run._id);
+      }
+    }
+
+    const mergedGeom = unionMultiPolygons(perRunGeoms);
+    const metrics = buildTerritoryMetrics(mergedGeom);
+
+    if (!metrics) {
+      await Territory.deleteMany({ ownerId: user._id });
+      return;
+    }
+
+    const latestRun = validRuns[validRuns.length - 1];
+    const defenseCount = evaluatedActivityIds.length;
+    const score = 100 + Math.max(0, defenseCount - 1) * 25;
+
+    const existingDocs = await Territory.find({ ownerId: user._id }).lean();
+    const canonicalDoc = existingDocs.find((d: any) => d.cellId === canonicalCellId);
+
+    if (canonicalDoc) {
+      await Territory.updateOne(
+        { _id: canonicalDoc._id },
+        {
+          $set: {
+            cellId: canonicalCellId,
+            ownerId: user._id,
+            ownerName: ownerDisplayName,
+            ownerUsername: ownerHandle,
+            center: metrics.center,
+            boundary: metrics.boundary,
+            geometry: metrics.geometry,
+            areaKm2: metrics.areaKm2,
+            polygonsCount: metrics.polygonsCount,
+            score,
+            defenseCount,
+            capturedAt: latestRun.completedAt || new Date(),
+            lastActivityId: latestRun._id,
+          },
+        }
+      );
+      await Territory.deleteMany({
+        ownerId: user._id,
+        _id: { $ne: canonicalDoc._id },
+      });
+    } else {
+      await Territory.create({
+        cellId: canonicalCellId,
+        ownerId: user._id,
+        ownerName: ownerDisplayName,
+        ownerUsername: ownerHandle,
+        center: metrics.center,
+        boundary: metrics.boundary,
+        geometry: metrics.geometry,
+        areaKm2: metrics.areaKm2,
+        polygonsCount: metrics.polygonsCount,
+        score,
+        defenseCount,
+        capturedAt: latestRun.completedAt || new Date(),
+        lastActivityId: latestRun._id,
+      });
+      await Territory.deleteMany({
+        ownerId: user._id,
+        cellId: { $ne: canonicalCellId },
+      });
+    }
+
+    if (evaluatedActivityIds.length > 0) {
+      await Activity.updateMany(
+        { _id: { $in: evaluatedActivityIds } },
+        { $set: { territoryEvaluated: true } }
+      );
+    }
+  });
+}
+
+/**
+ * Consolidates legacy multi-doc territories and evaluates pending genuine completed activities
+ * belonging to verified RunWars users into unified per-user logical territories.
+ */
+async function syncQualifyingActivitiesToTerritories(): Promise<void> {
+  return withTerritoryLock(async () => {
     try {
+      await consolidateLegacyTerritories();
+
       const users = await User.find({ isVerified: { $ne: false } })
         .select('_id fullName name username email')
         .lean();
@@ -273,64 +517,78 @@ async function syncQualifyingActivitiesToTerritories(): Promise<void> {
           routeCoordinates: act.routeCoordinates,
         });
         if (!validation.isValid) continue;
-        await evaluateActivityToProportionalTerritory(act, owner);
+        await evaluateActivityToUnifiedTerritory(act, owner);
       }
     } catch (syncErr) {
       console.warn('[syncQualifyingActivitiesToTerritories Error]', syncErr);
-    } finally {
-      activeSyncPromise = null;
     }
-  })();
-
-  await activeSyncPromise;
+  });
 }
 
 /**
  * 1. GET /api/territories
- * Returns real captured territories, with optional bounding box filtering.
+ * Returns unified territories (1 logical territory per user), with optional bounding box filtering.
  */
 territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
   try {
     await syncQualifyingActivitiesToTerritories();
     const { minLat, maxLat, minLng, maxLng, limit } = req.query;
 
-    const query: any = {};
+    const hasBounds =
+      minLat !== undefined &&
+      maxLat !== undefined &&
+      minLng !== undefined &&
+      maxLng !== undefined &&
+      !isNaN(parseFloat(minLat as string)) &&
+      !isNaN(parseFloat(maxLat as string)) &&
+      !isNaN(parseFloat(minLng as string)) &&
+      !isNaN(parseFloat(maxLng as string));
 
-    if (minLat && maxLat && minLng && maxLng) {
-      query['center.latitude'] = {
-        $gte: parseFloat(minLat as string),
-        $lte: parseFloat(maxLat as string),
-      };
-      query['center.longitude'] = {
-        $gte: parseFloat(minLng as string),
-        $lte: parseFloat(maxLng as string),
-      };
-    }
+    const bounds = hasBounds
+      ? {
+          minLat: parseFloat(minLat as string),
+          maxLat: parseFloat(maxLat as string),
+          minLng: parseFloat(minLng as string),
+          maxLng: parseFloat(maxLng as string),
+        }
+      : null;
 
     const maxRecords = Math.min(250, parseInt(limit as string) || 100);
-    // Display only territories owned by actual verified registered users
-    const territories = await Territory.find({
-      ...query,
-      ownerId: { $ne: null },
-    })
+
+    const territories = await Territory.find({ ownerId: { $ne: null } })
       .sort({ score: -1, updatedAt: -1 })
       .limit(maxRecords)
       .lean();
 
-    const ownerIds = territories
-      .map((t: any) => t.ownerId)
-      .filter(Boolean);
+    const filteredTerritories = bounds
+      ? territories.filter((t: any) => {
+          const mp = extractMultiPolygonFromRecord(t);
+          if (mp.length > 0) {
+            return multiPolygonIntersectsViewport(mp, bounds);
+          }
+          const c = t.center;
+          return (
+            c &&
+            c.latitude >= bounds.minLat &&
+            c.latitude <= bounds.maxLat &&
+            c.longitude >= bounds.minLng &&
+            c.longitude <= bounds.maxLng
+          );
+        })
+      : territories;
+
+    const ownerIds = filteredTerritories.map((t: any) => t.ownerId).filter(Boolean);
 
     const users =
       ownerIds.length > 0
         ? await User.find({ _id: { $in: ownerIds }, isVerified: { $ne: false } })
-            .select('fullName name username avatarUrl')
+            .select('fullName name username avatarUrl gender')
             .lean()
         : [];
 
     const userMap = new Map(users.map((u: any) => [u._id.toString(), u]));
 
-    const verifiedTerritories = territories.filter(
+    const verifiedTerritories = filteredTerritories.filter(
       (t: any) => t.ownerId && userMap.has(t.ownerId.toString())
     );
 
@@ -360,12 +618,14 @@ territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
           $group: {
             _id: '$ownerId',
             score: { $sum: '$score' },
+            areaKm2: { $sum: { $ifNull: ['$areaKm2', 0] } },
             count: { $sum: 1 },
           },
         },
-        { $sort: { score: -1, count: -1 } },
+        { $sort: { score: -1, areaKm2: -1, count: -1 } },
       ]),
     ]);
+
     const distanceMap = new Map(
       activityTotals.map((a: any) => [
         a._id.toString(),
@@ -375,6 +635,7 @@ territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
         },
       ])
     );
+
     const rankMap = new Map<string, number>();
     let rankIdx = 1;
     for (const row of allTerritoriesForRank) {
@@ -395,6 +656,7 @@ territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
         ownerName: displayName,
         ownerUsername: owner?.username || base.ownerUsername,
         ...(owner?.avatarUrl ? { ownerAvatarUrl: owner.avatarUrl } : {}),
+        ...(owner?.gender ? { ownerGender: owner.gender } : {}),
         ...(stats ? { ownerDistanceKm: stats.totalDistanceKm, ownerRunsCount: stats.runsCount } : {}),
         ...(rank ? { ownerRank: `#${rank}` } : {}),
         lastQualifyingRunAt: t.capturedAt || base.capturedAt,
@@ -414,7 +676,7 @@ territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
 
 /**
  * 2. GET /api/territories/my
- * Returns authenticated runner's currently controlled territories & dominance score
+ * Returns authenticated runner's single logical territory & dominance score
  */
 territoryRouter.get('/my', requireAuth, async (req: AuthenticatedRequest, res: Response): Promise<any> => {
   try {
@@ -425,11 +687,16 @@ territoryRouter.get('/my', requireAuth, async (req: AuthenticatedRequest, res: R
 
     const formatted = myTerritories.map(formatTerritoryForClient);
     const totalDominanceScore = formatted.reduce((acc, t) => acc + (t.score || 0), 0);
+    const totalAreaKm2 = formatted.reduce(
+      (acc, t) => acc + (typeof t.areaKm2 === 'number' ? t.areaKm2 : 0),
+      0
+    );
 
     return res.status(200).json({
       success: true,
       count: formatted.length,
       dominanceScore: totalDominanceScore,
+      totalAreaKm2: Number(totalAreaKm2.toFixed(6)),
       data: formatted,
     });
   } catch (error: any) {
@@ -440,7 +707,7 @@ territoryRouter.get('/my', requireAuth, async (req: AuthenticatedRequest, res: R
 
 /**
  * 3. POST /api/territories/claim
- * Evaluates a completed workout run for territory conquest, defense, and capture.
+ * Evaluates a completed workout run for territory conquest, expansion, and defense.
  */
 territoryRouter.post('/claim', requireAuth, async (req: AuthenticatedRequest, res: Response): Promise<any> => {
   try {
@@ -450,71 +717,86 @@ territoryRouter.post('/claim', requireAuth, async (req: AuthenticatedRequest, re
       return res.status(400).json({ success: false, message: 'Valid activity ID is required.' });
     }
 
-    const activity = await Activity.findOne({
-      _id: activityId,
-      userId: req.userId,
+    const result = await withTerritoryLock(async () => {
+      const activity = await Activity.findOne({
+        _id: activityId,
+        userId: req.userId,
+      });
+
+      if (!activity) {
+        return { httpStatus: 404, body: { success: false, message: 'Workout not found or unauthorized.' } };
+      }
+
+      if (activity.territoryEvaluated) {
+        return {
+          httpStatus: 409,
+          body: {
+            success: false,
+            message: 'This activity has already been evaluated for territory capture. Duplicate claims are not allowed.',
+            claimedCount: 0,
+            conqueredCount: 0,
+            reinforcedCount: 0,
+            pointsEarned: 0,
+          },
+        };
+      }
+
+      const user = await User.findById(req.userId);
+      if (!user) {
+        return { httpStatus: 404, body: { success: false, message: 'Runner account not found.' } };
+      }
+
+      // 1. Anti-cheat and eligibility verification
+      const validation = validateRunForTerritory({
+        distanceKm: activity.distanceKm,
+        durationSeconds: activity.durationSeconds,
+        routeCoordinates: activity.routeCoordinates,
+      });
+
+      if (!validation.isValid) {
+        return {
+          httpStatus: 400,
+          body: {
+            success: false,
+            message: validation.reason || 'Workout does not meet territory capture eligibility.',
+          },
+        };
+      }
+
+      // 2. Merge captured GPS route into runner's unified territory and carve any conquered rival zones
+      const evalResult = await evaluateActivityToUnifiedTerritory(activity, user);
+
+      if (evalResult.territories.length === 0) {
+        return {
+          httpStatus: 200,
+          body: {
+            success: true,
+            message: 'No distinct territory boundaries traversed in this session.',
+            claimedCount: 0,
+            conqueredCount: 0,
+            reinforcedCount: 0,
+            pointsEarned: 0,
+            territories: [],
+          },
+        };
+      }
+
+      return {
+        httpStatus: 200,
+        body: {
+          success: true,
+          message: `Conquest complete: ${evalResult.claimedCount} captured, ${evalResult.conqueredCount} conquered, ${evalResult.reinforcedCount} reinforced!`,
+          claimedCount: evalResult.claimedCount,
+          conqueredCount: evalResult.conqueredCount,
+          reinforcedCount: evalResult.reinforcedCount,
+          pointsEarned: evalResult.pointsEarned,
+          totalCellsTraversed: evalResult.territories.length,
+          territories: evalResult.territories,
+        },
+      };
     });
 
-    if (!activity) {
-      return res.status(404).json({ success: false, message: 'Workout not found or unauthorized.' });
-    }
-
-    // Check if this run has already been evaluated for territory capture
-    if (activity.territoryEvaluated) {
-      return res.status(409).json({
-        success: false,
-        message: 'This activity has already been evaluated for territory capture. Duplicate claims are not allowed.',
-        claimedCount: 0,
-        conqueredCount: 0,
-        reinforcedCount: 0,
-        pointsEarned: 0,
-      });
-    }
-
-    const user = await User.findById(req.userId);
-    if (!user) {
-      return res.status(404).json({ success: false, message: 'Runner account not found.' });
-    }
-
-    // 1. Anti-cheat and eligibility verification
-    const validation = validateRunForTerritory({
-      distanceKm: activity.distanceKm,
-      durationSeconds: activity.durationSeconds,
-      routeCoordinates: activity.routeCoordinates,
-    });
-
-    if (!validation.isValid) {
-      return res.status(400).json({
-        success: false,
-        message: validation.reason || 'Workout does not meet territory capture eligibility.',
-      });
-    }
-
-    // 2. Build proportional GPS-anchored route territory around genuine coordinates
-    const evalResult = await evaluateActivityToProportionalTerritory(activity, user);
-
-    if (evalResult.territories.length === 0) {
-      return res.status(200).json({
-        success: true,
-        message: 'No distinct territory boundaries traversed in this session.',
-        claimedCount: 0,
-        conqueredCount: 0,
-        reinforcedCount: 0,
-        pointsEarned: 0,
-        territories: [],
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: `Conquest complete: ${evalResult.claimedCount} captured, ${evalResult.conqueredCount} conquered, ${evalResult.reinforcedCount} reinforced!`,
-      claimedCount: evalResult.claimedCount,
-      conqueredCount: evalResult.conqueredCount,
-      reinforcedCount: evalResult.reinforcedCount,
-      pointsEarned: evalResult.pointsEarned,
-      totalCellsTraversed: evalResult.territories.length,
-      territories: evalResult.territories,
-    });
+    return res.status(result.httpStatus).json(result.body);
   } catch (error: any) {
     console.error('[claimTerritory Error]', error);
     return res.status(500).json({ success: false, message: 'Server error processing territory capture.' });
@@ -523,62 +805,91 @@ territoryRouter.post('/claim', requireAuth, async (req: AuthenticatedRequest, re
 
 /**
  * 4. GET /api/territories/leaderboard
- * Community rankings strictly by Territory Dominance Score and Territory Count
+ * Community rankings strictly by Territory Dominance Score, Area, and Territory Count
  */
 territoryRouter.get('/leaderboard', async (req: Request, res: Response): Promise<any> => {
   try {
     await syncQualifyingActivitiesToTerritories();
-    const aggregated = await Territory.aggregate([
-      { $match: { ownerId: { $ne: null } } },
-      {
-        $group: {
-          _id: '$ownerId',
-          territoriesCount: { $sum: 1 },
-          totalDominanceScore: { $sum: '$score' },
-          totalDefenses: { $sum: '$defenseCount' },
-        },
-      },
-      { $sort: { totalDominanceScore: -1, territoriesCount: -1 } },
-      { $limit: 25 },
-    ]);
 
-    if (aggregated.length > 0) {
-      const userIds = aggregated.map((a) => a._id).filter(Boolean);
-      const users = await User.find({ _id: { $in: userIds }, isVerified: true })
-        .select('fullName username avatarUrl privacySettings')
-        .lean();
+    const territories = await Territory.find({ ownerId: { $ne: null } })
+      .select('ownerId boundary geometry areaKm2 polygonsCount score defenseCount')
+      .lean();
 
-      const userMap = new Map(users.map((u) => [u._id.toString(), u]));
-
-      const rankings = aggregated
-        .filter((item) => {
-          if (!item._id) return false;
-          const u = userMap.get(item._id.toString());
-          return u && u.privacySettings?.showInLeaderboards !== false;
-        })
-        .map((item, index) => {
-          const user = userMap.get(item._id.toString())!;
-          return {
-            rank: index + 1,
-            userId: user._id,
-            name: user.fullName,
-            username: user.username,
-            avatarUrl: user.avatarUrl,
-            territoriesCount: item.territoriesCount,
-            dominanceScore: item.totalDominanceScore,
-            totalDefenses: item.totalDefenses,
-          };
-        });
-
-      return res.status(200).json({
-        success: true,
-        data: rankings,
-      });
+    if (territories.length === 0) {
+      return res.status(200).json({ success: true, data: [] });
     }
+
+    const byOwner = new Map<
+      string,
+      { territoriesCount: number; zonesCount: number; totalDominanceScore: number; totalDefenses: number; areaKm2: number }
+    >();
+
+    for (const t of territories) {
+      if (!t.ownerId) continue;
+      const uid = String(t.ownerId);
+      const mp = extractMultiPolygonFromRecord(t);
+      const docArea =
+        mp.length > 0
+          ? calculateMultiPolygonAreaKm2(mp)
+          : typeof t.areaKm2 === 'number' && Number.isFinite(t.areaKm2)
+            ? t.areaKm2
+            : 0;
+      const cur = byOwner.get(uid) || {
+        territoriesCount: 0,
+        zonesCount: 0,
+        totalDominanceScore: 0,
+        totalDefenses: 0,
+        areaKm2: 0,
+      };
+      cur.territoriesCount += 1;
+      cur.zonesCount += mp.length > 0 ? mp.length : Number(t.polygonsCount || 1);
+      cur.totalDominanceScore += Number(t.score || 0);
+      cur.totalDefenses += Number(t.defenseCount || 0);
+      cur.areaKm2 += docArea;
+      byOwner.set(uid, cur);
+    }
+
+    const userIds = Array.from(byOwner.keys());
+    const users = await User.find({ _id: { $in: userIds }, isVerified: true })
+      .select('fullName username avatarUrl gender privacySettings')
+      .lean();
+    const userMap = new Map(users.map((u) => [u._id.toString(), u]));
+
+    const ranked = Array.from(byOwner.entries())
+      .filter(([uid]) => {
+        const u = userMap.get(uid);
+        return u && u.privacySettings?.showInLeaderboards !== false;
+      })
+      .sort((a, b) => {
+        const [, ta] = a;
+        const [, tb] = b;
+        return (
+          tb.totalDominanceScore - ta.totalDominanceScore ||
+          tb.areaKm2 - ta.areaKm2 ||
+          tb.territoriesCount - ta.territoriesCount
+        );
+      })
+      .slice(0, 25)
+      .map(([uid, stats], index) => {
+        const user = userMap.get(uid)!;
+        return {
+          rank: index + 1,
+          userId: user._id,
+          name: user.fullName,
+          username: user.username,
+          avatarUrl: user.avatarUrl,
+          gender: user.gender || null,
+          territoriesCount: stats.territoriesCount,
+          zonesCount: stats.zonesCount,
+          areaKm2: Number(stats.areaKm2.toFixed(4)),
+          dominanceScore: stats.totalDominanceScore,
+          totalDefenses: stats.totalDefenses,
+        };
+      });
 
     return res.status(200).json({
       success: true,
-      data: [],
+      data: ranked,
     });
   } catch (error: any) {
     console.error('[TerritoryLeaderboard Error]', error);
@@ -588,15 +899,14 @@ territoryRouter.get('/leaderboard', async (req: Request, res: Response): Promise
 
 /**
  * 5. GET /api/territories/players
- * Returns all genuine registered users with their real completed running distances,
- * genuine owned territory counts/areas (if any), and genuine rankings.
- * Never fabricates polygons, territories, or fake distances for users without records.
+ * Returns all genuine registered users with real completed running distances,
+ * unified owned territory counts/areas, and rankings.
  */
 territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, res: Response): Promise<any> => {
   try {
     await syncQualifyingActivitiesToTerritories();
     const users = await User.find({ isVerified: { $ne: false } })
-      .select('_id fullName name username email avatarUrl isVerified privacySettings createdAt')
+      .select('_id fullName name username email avatarUrl gender isVerified privacySettings createdAt')
       .sort({ createdAt: 1 })
       .lean();
 
@@ -624,7 +934,7 @@ territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, r
         : Promise.resolve([]),
       userIds.length > 0
         ? Territory.find({ ownerId: { $in: userIds } })
-            .select('_id ownerId boundary score capturedAt updatedAt')
+            .select('_id ownerId boundary geometry areaKm2 polygonsCount score capturedAt updatedAt')
             .lean()
         : Promise.resolve([]),
     ]);
@@ -646,19 +956,24 @@ territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, r
     rawTerritories.forEach((t: any) => {
       if (!t?.ownerId) return;
       const uid = String(t.ownerId);
-      const formatted = formatTerritoryForClient(t);
-      const cellArea = calculateTerritoryAreaKm2(formatted.boundary);
+      const mp = extractMultiPolygonFromRecord(t);
+      const docArea =
+        mp.length > 0
+          ? calculateMultiPolygonAreaKm2(mp)
+          : typeof t.areaKm2 === 'number' && Number.isFinite(t.areaKm2) && t.areaKm2 > 0
+            ? t.areaKm2
+            : null;
+
       const cur = territoriesByUser.get(uid) || { count: 0, score: 0, areaKm2: 0, hasValidArea: false };
       cur.count += 1;
       cur.score += Number(t.score || 0);
-      if (cellArea !== null) {
-        cur.areaKm2 += cellArea;
+      if (docArea !== null && docArea > 0) {
+        cur.areaKm2 += docArea;
         cur.hasValidArea = true;
       }
       territoriesByUser.set(uid, cur);
     });
 
-    // Build genuine rankings separately for territory dominance & running distance
     const eligibleUsers = users.filter((u: any) => {
       const displayName = (u.fullName || u.name || '').trim();
       return displayName.length > 0;
@@ -685,7 +1000,7 @@ territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, r
       .sort((a: any, b: any) => {
         const ta = territoriesByUser.get(String(a._id))!;
         const tb = territoriesByUser.get(String(b._id))!;
-        return tb.score - ta.score || tb.count - ta.count;
+        return tb.score - ta.score || tb.areaKm2 - ta.areaKm2 || tb.count - ta.count;
       });
     const territoryRankMap = new Map<string, number>();
     territoryRankable.forEach((u: any, idx: number) => territoryRankMap.set(String(u._id), idx + 1));
@@ -706,6 +1021,7 @@ territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, r
         name: displayName,
         username,
         avatarUrl: u.avatarUrl || '',
+        gender: u.gender || null,
         isVerified: Boolean(u.isVerified),
         isCurrentUser: uid === String(req.userId),
         totalDistanceKm: act ? act.totalDistanceKm : 0,
@@ -720,11 +1036,11 @@ territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, r
       };
     });
 
-    // Sort logged-in user first, then by territories/distance descending
     players.sort((a, b) => {
       if (a.isCurrentUser !== b.isCurrentUser) return a.isCurrentUser ? -1 : 1;
       return (
         b.territoriesCount - a.territoriesCount ||
+        (b.territoryAreaKm2 || 0) - (a.territoryAreaKm2 || 0) ||
         b.totalDistanceKm - a.totalDistanceKm ||
         a.name.localeCompare(b.name)
       );

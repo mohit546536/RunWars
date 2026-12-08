@@ -7,6 +7,12 @@ export interface ITerritory extends Document {
   ownerUsername: string;
   center: { latitude: number; longitude: number };
   boundary: { latitude: number; longitude: number }[];
+  geometry?: {
+    type: 'MultiPolygon';
+    coordinates: number[][][][];
+  };
+  areaKm2?: number;
+  polygonsCount?: number;
   score: number;
   defenseCount: number;
   capturedAt: Date;
@@ -49,9 +55,28 @@ const TerritorySchema = new Schema<ITerritory>(
         longitude: { type: Number, required: true },
       },
     ],
+    geometry: {
+      type: {
+        type: String,
+        enum: ['MultiPolygon'],
+      },
+      coordinates: {
+        type: [[[[Number]]]],
+        default: undefined,
+      },
+    },
+    areaKm2: {
+      type: Number,
+      min: 0,
+    },
+    polygonsCount: {
+      type: Number,
+      default: 1,
+      min: 1,
+    },
     score: {
       type: Number,
-      default: 100, // 100 pts per newly captured cell
+      default: 100, // 100 pts per newly captured territory
       min: 100,
     },
     defenseCount: {
