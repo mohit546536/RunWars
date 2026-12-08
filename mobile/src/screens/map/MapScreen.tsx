@@ -5,6 +5,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   Alert,
+  Modal,
   useWindowDimensions,
   ActivityIndicator,
   Linking,
@@ -32,7 +33,9 @@ import {
   formatDuration,
 } from '../../utils/location';
 import { RunMapView, RunMapViewRef } from '../../components/map/RunMapView';
+import { calculateTerritoryAreaKm2, formatTerritoryArea } from '../../utils/territory';
 import { SectorConqueredModal } from '../../components/SectorConqueredModal';
+import { ConfirmDialogModal } from '../../components/ConfirmDialogModal';
 
 interface MapScreenProps {
   navigation?: any;
@@ -78,6 +81,9 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
   // Sector Conquered Post-Run Modal State
   const [conqueredModalVisible, setConqueredModalVisible] = useState(false);
   const [conqueredResult, setConqueredResult] = useState<FinishedRunResult | null>(null);
+  const [finishModalVisible, setFinishModalVisible] = useState(false);
+  const [discardConfirmVisible, setDiscardConfirmVisible] = useState(false);
+  const [finishNotice, setFinishNotice] = useState<string | null>(null);
 
   const mapRef = useRef<RunMapViewRef | null>(null);
   const isFollowingUserRef = useRef(isFollowingUser);
@@ -253,65 +259,58 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
   };
 
   /**
-   * Finish Run handler with confirmation
+   * Finish Run handler: pauses tracking and presents Keep Going / Save Activity / Delete Activity
    */
   const handleFinishPress = () => {
     if (isSaving) return;
 
-    // Pause tracking while prompt is displayed
+    // Pause tracking while options are displayed
     pauseRun();
+    setFinishNotice(null);
+    setFinishModalVisible(true);
+  };
 
-    // Check if session was very short
-    if (distanceKm < 0.05 && elapsedSeconds < 10) {
-      Alert.alert(
-        'Discard Run?',
-        'This session was very short (less than 50 meters). Would you like to discard it?',
-        [
-          {
-            text: 'Keep Going',
-            style: 'cancel',
-            onPress: () => {
-              resumeRun();
-            },
-          },
-          {
-            text: 'Discard',
-            style: 'destructive',
-            onPress: () => {
-              discardRun();
-            },
-          },
-        ]
+  const handleKeepGoingFromModal = () => {
+    setFinishModalVisible(false);
+    setFinishNotice(null);
+    resumeRun();
+  };
+
+  const handleSaveFromModal = async () => {
+    if (isSaving) return;
+    setFinishNotice(null);
+    const res = await finishRun();
+    if (res.success && res.result) {
+      setFinishModalVisible(false);
+      setConqueredResult(res.result);
+      setConqueredModalVisible(true);
+      loadTerritories();
+    } else if (res.isShortRun) {
+      setFinishNotice(
+        'Session is under 50 meters and 10 seconds. Choose Keep Going to continue running or Delete Activity to discard it.'
       );
-      return;
+    } else if (res.error) {
+      setFinishNotice(res.error);
     }
+  };
 
-    Alert.alert(
-      'Finish & Save Workout',
-      `Save this session of ${distanceKm.toFixed(2)} km (${formatDuration(elapsedSeconds)}) to your RunWars profile?`,
-      [
-        {
-          text: 'Keep Going',
-          style: 'cancel',
-          onPress: () => {
-            resumeRun();
-          },
-        },
-        {
-          text: 'Save Run',
-          onPress: async () => {
-            const res = await finishRun();
-            if (res.success && res.result) {
-              setConqueredResult(res.result);
-              setConqueredModalVisible(true);
-              loadTerritories();
-            } else if (res.error) {
-              Alert.alert('Save Error', res.error);
-            }
-          },
-        },
-      ]
-    );
+  const handleRequestDeleteActivity = () => {
+    setFinishModalVisible(false);
+    setDiscardConfirmVisible(true);
+  };
+
+  const handleCancelDeleteActivity = () => {
+    // Return cleanly to the paused finish state
+    setDiscardConfirmVisible(false);
+    setFinishModalVisible(true);
+  };
+
+  const handleConfirmDeleteActivity = () => {
+    setDiscardConfirmVisible(false);
+    setFinishModalVisible(false);
+    setFinishNotice(null);
+    setSelectedTerritory(null);
+    discardRun();
   };
 
   const handleCloseConqueredModal = () => {
@@ -456,7 +455,10 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
                     </Text>
                   </View>
                   <Text style={styles.territoryCellText}>
-                    Sector {selectedTerritory.cellId}
+                    {(() => {
+                      const a = calculateTerritoryAreaKm2(selectedTerritory);
+                      return a !== null ? formatTerritoryArea(a) : 'Unified Territory';
+                    })()}
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -593,6 +595,83 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
           </View>
         </View>
       </View>
+
+      {/* Finish Workout 3-Option Modal */}
+      <Modal
+        visible={finishModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFinishModalVisible(false)}
+      >
+        <View style={styles.finishModalBackdrop}>
+          <View style={styles.finishModalCard}>
+            <View style={styles.finishModalBadge}>
+              <Ionicons name="flag-outline" size={20} color="#00FF87" />
+            </View>
+            <Text style={styles.finishModalTitle}>Finish Workout</Text>
+            <Text style={styles.finishModalSubtitle}>
+              {distanceKm.toFixed(2)} km • {formattedTime} elapsed
+            </Text>
+
+            {finishNotice ? (
+              <View style={styles.finishNoticeBox}>
+                <Ionicons name="alert-circle-outline" size={16} color="#FCA5A5" />
+                <Text style={styles.finishNoticeText}>{finishNotice}</Text>
+              </View>
+            ) : null}
+
+            <View style={styles.finishModalActions}>
+              <TouchableOpacity
+                style={styles.finishKeepGoingBtn}
+                onPress={handleKeepGoingFromModal}
+                disabled={isSaving}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="play" size={16} color="#FFFFFF" />
+                <Text style={styles.finishKeepGoingText}>Keep Going</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.finishSaveBtn}
+                onPress={handleSaveFromModal}
+                disabled={isSaving}
+                activeOpacity={0.85}
+              >
+                {isSaving ? (
+                  <ActivityIndicator size="small" color="#070A0F" />
+                ) : (
+                  <>
+                    <Ionicons name="checkmark-circle" size={17} color="#070A0F" />
+                    <Text style={styles.finishSaveText}>Save Activity</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.finishDeleteBtn}
+                onPress={handleRequestDeleteActivity}
+                disabled={isSaving}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="trash-outline" size={16} color="#FCA5A5" />
+                <Text style={styles.finishDeleteText}>Delete Activity</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Discard Active Run Confirmation */}
+      <ConfirmDialogModal
+        visible={discardConfirmVisible}
+        title="Discard Running Activity?"
+        message="Are you sure you want to discard this running activity?"
+        cancelLabel="Cancel"
+        confirmLabel="Delete"
+        destructive
+        onCancel={handleCancelDeleteActivity}
+        onConfirm={handleConfirmDeleteActivity}
+      />
 
       {/* Cyberpunk Sector Conquered Post-Run Modal */}
       {conqueredResult && (
@@ -918,5 +997,120 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#FFFFFF',
     letterSpacing: 0.3,
+  },
+  finishModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(3, 6, 12, 0.78)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  finishModalCard: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: '#111622',
+    borderRadius: 22,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    alignItems: 'center',
+    ...shadows.md,
+  },
+  finishModalBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(0, 255, 135, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 255, 135, 0.32)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  finishModalTitle: {
+    fontSize: 19,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    textAlign: 'center',
+  },
+  finishModalSubtitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#94A3B8',
+    marginTop: 4,
+    marginBottom: 16,
+    textAlign: 'center',
+  },
+  finishNoticeBox: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: 'rgba(220, 38, 38, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(220, 38, 38, 0.45)',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 14,
+  },
+  finishNoticeText: {
+    flex: 1,
+    color: '#FECACA',
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '600',
+  },
+  finishModalActions: {
+    width: '100%',
+    gap: 10,
+  },
+  finishKeepGoingBtn: {
+    width: '100%',
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: '#161F2E',
+    borderWidth: 1,
+    borderColor: '#2B364E',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  finishKeepGoingText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  finishSaveBtn: {
+    width: '100%',
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: '#00FF87',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  finishSaveText: {
+    color: '#070A0F',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  finishDeleteBtn: {
+    width: '100%',
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: 'rgba(220, 38, 38, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.5)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  finishDeleteText: {
+    color: '#FCA5A5',
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

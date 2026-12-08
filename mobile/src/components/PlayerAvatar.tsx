@@ -1,13 +1,20 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { View, Text, Image, StyleSheet, StyleProp, ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../theme/colors';
+import {
+  getGenderAvatarAsset,
+  getResolvedAvatarSource,
+  isUploadedImageAvatar,
+} from '../utils/avatars';
 
 export type AvatarGlowTone = 'cyan' | 'gold' | 'purple' | 'pink' | 'silver' | 'bronze' | 'blue';
 
 interface PlayerAvatarProps {
   name?: string;
-  avatarUrl?: string;
+  avatarUrl?: string | null;
+  gender?: string | null;
+  useImageAvatar?: boolean;
   size?: number;
   tone?: AvatarGlowTone;
   badgeText?: string;
@@ -39,6 +46,8 @@ export function getInitialsFromName(name?: string): string {
 export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   name,
   avatarUrl,
+  gender,
+  useImageAvatar = true,
   size = 56,
   tone = 'cyan',
   badgeText,
@@ -50,6 +59,18 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   const palette = TONE_MAP[tone];
   const initials = getInitialsFromName(name);
   const badgeSize = Math.max(20, Math.round(size * 0.34));
+  const [remoteFailed, setRemoteFailed] = useState(false);
+
+  useEffect(() => {
+    setRemoteFailed(false);
+  }, [avatarUrl, gender]);
+
+  const hasCustomImage = !remoteFailed && isUploadedImageAvatar(avatarUrl);
+  const imageSource = hasCustomImage
+    ? getResolvedAvatarSource(avatarUrl, gender)
+    : useImageAvatar
+      ? getGenderAvatarAsset(gender)
+      : null;
 
   return (
     <View style={[styles.wrap, style]}>
@@ -72,14 +93,20 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
           },
         ]}
       >
-        {avatarUrl ? (
+        {imageSource ? (
           <Image
-            source={{ uri: avatarUrl }}
+            source={imageSource}
+            onError={() => {
+              if (hasCustomImage) {
+                setRemoteFailed(true);
+              }
+            }}
             style={{
               width: size - 6,
               height: size - 6,
               borderRadius: (size - 6) / 2,
             }}
+            resizeMode="cover"
           />
         ) : (
           <Text

@@ -3,6 +3,7 @@ import { View, StyleSheet, TouchableOpacity, Text, ActivityIndicator, Platform }
 import { Ionicons } from '@expo/vector-icons';
 import MapView, { Marker, Polyline, Polygon, PROVIDER_GOOGLE, Region } from 'react-native-maps';
 import { colors, shadows } from '../../theme/colors';
+import { getTerritoryPolygonParts } from '../../utils/territory';
 import { RunMapViewProps, RunMapViewRef } from './RunMapView.types';
 
 export * from './RunMapView.types';
@@ -174,28 +175,39 @@ export const RunMapView = forwardRef<RunMapViewRef, RunMapViewProps>(
           pitchEnabled={false}
           loadingEnabled={true}
         >
-          {/* Real Captured Territory Cells */}
+          {/* Real Captured Territory Zones (Supports Single Polygon & MultiPolygon) */}
           {Array.isArray(territories) &&
             territories.map((t, idx) => {
               if (!t) return null;
-              const coords = sanitizeBoundary(t.boundary);
-              if (!coords || coords.length < 3) return null;
+              const parts = getTerritoryPolygonParts(t as any);
+              const fallbackCoords = parts.length === 0 ? sanitizeBoundary(t.boundary) : [];
+              const renderParts =
+                parts.length > 0
+                  ? parts
+                  : fallbackCoords.length >= 3
+                    ? [{ coordinates: fallbackCoords, holes: [] }]
+                    : [];
+              if (renderParts.length === 0) return null;
               const isMine = currentUserId && t.ownerId === currentUserId;
               const stroke = isMine ? colors.primary : '#EA580C';
               const fill = isMine ? 'rgba(22, 137, 232, 0.32)' : 'rgba(234, 88, 12, 0.32)';
               const key = t.cellId || t._id || `territory-${idx}`;
 
               return (
-                <Polygon
-                  key={key}
-                  coordinates={coords}
-                  holes={[]}
-                  strokeColor={stroke}
-                  fillColor={fill}
-                  strokeWidth={2}
-                  tappable
-                  onPress={() => onSelectTerritory && onSelectTerritory(t)}
-                />
+                <React.Fragment key={key}>
+                  {renderParts.map((part, pIdx) => (
+                    <Polygon
+                      key={`${key}-p-${pIdx}`}
+                      coordinates={part.coordinates}
+                      holes={part.holes}
+                      strokeColor={stroke}
+                      fillColor={fill}
+                      strokeWidth={2}
+                      tappable
+                      onPress={() => onSelectTerritory && onSelectTerritory(t)}
+                    />
+                  ))}
+                </React.Fragment>
               );
             })}
 

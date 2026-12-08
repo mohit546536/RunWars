@@ -26,7 +26,7 @@ type Props = CompositeScreenProps<
 
 export const VerifyEmailOtpScreen: React.FC<Props> = ({ navigation, route }) => {
   const { setSession } = useAuth();
-  const { email, fullName, username, password, devOtp: initialDevOtp, isDevMock: initialIsDevMock } = route.params;
+  const { email, fullName, username, password, age, gender, devOtp: initialDevOtp, isDevMock: initialIsDevMock } = route.params;
   const [otp, setOtp] = useState('');
   const [error, setError] = useState('');
   const [resendStatus, setResendStatus] = useState('');
@@ -87,11 +87,18 @@ export const VerifyEmailOtpScreen: React.FC<Props> = ({ navigation, route }) => 
 
       // Step 2: Complete user account creation ONLY after verified OTP
       if (fullName && username && password) {
+        if (typeof age !== 'number' || !gender) {
+          setIsLoading(false);
+          setError('Age and gender are required. Please go back and complete the registration form.');
+          return;
+        }
         const registerRes = await authApi.register({
           fullName,
           username,
           email,
           password,
+          age,
+          gender,
           verificationToken: verifyRes.verificationToken,
         });
 

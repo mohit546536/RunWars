@@ -26,6 +26,7 @@ import {
   TerritoryLeaderboardRunner,
 } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { formatTerritoryArea } from '../../utils/territory';
 
 type Props = CompositeScreenProps<
   BottomTabScreenProps<MainTabParamList, 'LeaderboardTab'>,
@@ -41,6 +42,7 @@ interface PodiumRunner {
   name: string;
   initials: string;
   avatarUrl?: string;
+  gender?: string | null;
   sectorsOrRuns: string;
   scoreOrDist: string;
   isCurrentUser: boolean;
@@ -118,13 +120,18 @@ export const LeaderboardScreen: React.FC<Props> = () => {
 
     if (activeTab === 'territory') {
       const sectorsCount = typeof item.territoriesCount === 'number' ? item.territoriesCount : 0;
+      const areaLabel =
+        typeof item.areaKm2 === 'number' && item.areaKm2 > 0
+          ? formatTerritoryArea(item.areaKm2)
+          : `${sectorsCount} ${sectorsCount === 1 ? 'Territory' : 'Territories'}`;
       const score = typeof item.dominanceScore === 'number' ? item.dominanceScore : 0;
       return {
         rank: item.rank || fallbackRank,
         name: displayName,
         initials: getInitialsFromName(displayName),
         avatarUrl: item.avatarUrl,
-        sectorsOrRuns: `${sectorsCount} ${sectorsCount === 1 ? 'Sector' : 'Sectors'}`,
+        gender: item.gender,
+        sectorsOrRuns: areaLabel,
         scoreOrDist: `${score.toLocaleString()} XP`,
         isCurrentUser: isCurrent,
         scoreNumber: score,
@@ -138,6 +145,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
       name: displayName,
       initials: getInitialsFromName(displayName),
       avatarUrl: item.avatarUrl,
+      gender: item.gender,
       sectorsOrRuns: `${runsCount} ${runsCount === 1 ? 'Run' : 'Runs'}`,
       scoreOrDist: `${distanceKm.toFixed(2)} km`,
       isCurrentUser: isCurrent,
@@ -296,6 +304,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                   <PlayerAvatar
                     name={podium.second?.name}
                     avatarUrl={podium.second?.avatarUrl}
+                    gender={podium.second?.gender}
                     size={62}
                     tone="gold"
                     badgeText={podium.second ? '#2' : undefined}
@@ -317,6 +326,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                   <PlayerAvatar
                     name={podium.first?.name}
                     avatarUrl={podium.first?.avatarUrl}
+                    gender={podium.first?.gender}
                     size={78}
                     tone="gold"
                     showCrown
@@ -339,6 +349,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                   <PlayerAvatar
                     name={podium.third?.name}
                     avatarUrl={podium.third?.avatarUrl}
+                    gender={podium.third?.gender}
                     size={62}
                     tone="gold"
                     badgeText={podium.third ? '#3' : undefined}
@@ -366,6 +377,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                     <PlayerAvatar
                       name={currentUserEntry?.name || user.fullName || user.username}
                       avatarUrl={user.avatarUrl}
+                      gender={user.gender}
                       size={40}
                       tone="cyan"
                     />
@@ -381,7 +393,12 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                       <Text style={styles.userMetaText} numberOfLines={1}>
                         {activeTab === 'territory'
                           ? currentUserTerritory
-                            ? `${currentUserTerritory.territoriesCount} Held • ${currentUserTerritory.dominanceScore.toLocaleString()} XP`
+                            ? `${
+                                typeof currentUserTerritory.areaKm2 === 'number' &&
+                                currentUserTerritory.areaKm2 > 0
+                                  ? formatTerritoryArea(currentUserTerritory.areaKm2)
+                                  : `${currentUserTerritory.territoriesCount} Held`
+                              } • ${currentUserTerritory.dominanceScore.toLocaleString()} XP`
                             : user.privacySettings?.showInLeaderboards === false
                               ? 'Hidden in privacy settings'
                               : '0 Held • 0 Dominance XP'
@@ -417,9 +434,11 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                         : `${(item.totalDistanceKm ?? 0).toFixed(2)} km`;
                     const metaStr =
                       activeTab === 'territory'
-                        ? `${item.territoriesCount || 0} Sectors • ${(
-                            item.totalDefenses || 0
-                          ).toLocaleString()} Def`
+                        ? `${
+                            typeof item.areaKm2 === 'number' && item.areaKm2 > 0
+                              ? formatTerritoryArea(item.areaKm2)
+                              : `${item.territoriesCount || 0} Territory`
+                          } • ${(item.totalDefenses || 0).toLocaleString()} Runs`
                         : `${item.runsCount || 0} ${
                             (item.runsCount || 0) === 1 ? 'Run' : 'Runs'
                           }`;
@@ -436,6 +455,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                         <PlayerAvatar
                           name={item.name || item.username}
                           avatarUrl={item.avatarUrl}
+                          gender={item.gender}
                           size={38}
                           tone={isCurrent ? 'cyan' : 'purple'}
                         />

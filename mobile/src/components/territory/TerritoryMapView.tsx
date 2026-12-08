@@ -20,16 +20,16 @@ import { colors, shadows } from '../../theme/colors';
 import { TerritoryRecord } from '../../services/api';
 import {
   DARK_GOOGLE_MAP_STYLE,
+  TerritoryDisplayLayout,
   buildOpponentPaletteMap,
-  calculatePolygonAreaKm2,
+  calculateTerritoryAreaKm2,
   clusterTerritoriesByProximity,
-  computeDisplayPinCoordinates,
+  computeNonOverlappingTerritoryLayouts,
   formatTerritoryArea,
   getTerritoryVisualTheme,
   haversineDistanceKm,
-  toOrganicTerritoryCoordinates,
 } from '../../utils/territory';
-import { getInitialsFromName } from '../PlayerAvatar';
+import { getGenderAvatarAsset, getResolvedAvatarSource, isUploadedImageAvatar } from '../../utils/avatars';
 import { TerritoryMapViewProps, TerritoryMapViewRef } from './TerritoryMapView.types';
 
 export * from './TerritoryMapView.types';
@@ -62,6 +62,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
 
     const [isMapReady, setIsMapReady] = useState(false);
     const [loadedAvatars, setLoadedAvatars] = useState<Record<string, boolean>>({});
+    const [failedAvatars, setFailedAvatars] = useState<Record<string, boolean>>({});
     const [markersSettled, setMarkersSettled] = useState(false);
 
     // Restrict displayed zones exclusively to genuine registered users' owned territories
@@ -75,6 +76,19 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
         ),
       [territories]
     );
+
+    const territoryLayouts = React.useMemo(
+      () => computeNonOverlappingTerritoryLayouts(ownedTerritories, currentUserId),
+      [ownedTerritories, currentUserId]
+    );
+
+    const layoutByKey = React.useMemo(() => {
+      const map = new Map<string, TerritoryDisplayLayout>();
+      territoryLayouts.forEach((layout) => {
+        map.set(String(layout.territory._id || layout.territory.cellId), layout);
+      });
+      return map;
+    }, [territoryLayouts]);
 
     // Allow native Android Marker bitmaps enough frames to measure & draw Text/Avatar glyphs
     useEffect(() => {
@@ -91,43 +105,58 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
       []
     );
 
-    const fitClusterPoints = useCallback((clusterList: TerritoryRecord[]) => {
-      if (!mapRef.current || clusterList.length === 0) return;
+    const fitClusterPoints = useCallback(
+      (clusterList: TerritoryRecord[]) => {
+        if (!mapRef.current || clusterList.length === 0) return;
 
-      const allPoints: { latitude: number; longitude: number }[] = [];
-      clusterList.forEach((t) => {
-        if (Array.isArray(t.boundary) && t.boundary.length >= 3) {
-          t.boundary.forEach((p) => {
-            if (
-              p &&
-              typeof p.latitude === 'number' &&
-              typeof p.longitude === 'number' &&
-              Number.isFinite(p.latitude) &&
-              Number.isFinite(p.longitude)
-            ) {
-              allPoints.push({ latitude: p.latitude, longitude: p.longitude });
-            }
+        const allPoints: { latitude: number; longitude: number }[] = [];
+        clusterList.forEach((t) => {
+          const layout = layoutByKey.get(String(t._id || t.cellId));
+          const ctr = layout?.displayCenter || t.center;
+          const nearbyParts = (layout?.displayPolygons || []).filter((part) => {
+            if (!part.coordinates.length || !ctr) return true;
+            return haversineDistanceKm(ctr, part.coordinates[0]) <= 15;
           });
-        } else if (
-          t.center &&
-          typeof t.center.latitude === 'number' &&
-          typeof t.center.longitude === 'number'
-        ) {
-          allPoints.push({ latitude: t.center.latitude, longitude: t.center.longitude });
+          const ptsList = nearbyParts.length > 0
+            ? nearbyParts.flatMap((part) => part.coordinates)
+            : layout?.displayPolygon?.length
+              ? layout.displayPolygon
+              : t.boundary;
+
+          if (Array.isArray(ptsList) && ptsList.length >= 3) {
+            ptsList.forEach((p) => {
+              if (
+                p &&
+                typeof p.latitude === 'number' &&
+                typeof p.longitude === 'number' &&
+                Number.isFinite(p.latitude) &&
+                Number.isFinite(p.longitude)
+              ) {
+                allPoints.push({ latitude: p.latitude, longitude: p.longitude });
+              }
+            });
+          } else if (
+            ctr &&
+            typeof ctr.latitude === 'number' &&
+            typeof ctr.longitude === 'number'
+          ) {
+            allPoints.push({ latitude: ctr.latitude, longitude: ctr.longitude });
+          }
+        });
+
+        if (allPoints.length === 0) return;
+        if (allPoints.length === 1) {
+          mapRef.current.animateCamera({ center: allPoints[0], zoom: 18 }, { duration: 450 });
+          return;
         }
-      });
 
-      if (allPoints.length === 0) return;
-      if (allPoints.length === 1) {
-        mapRef.current.animateCamera({ center: allPoints[0], zoom: 18 }, { duration: 450 });
-        return;
-      }
-
-      mapRef.current.fitToCoordinates(allPoints, {
-        edgePadding: { top: 72, right: 64, bottom: 86, left: 64 },
-        animated: true,
-      });
-    }, []);
+        mapRef.current.fitToCoordinates(allPoints, {
+          edgePadding: { top: 72, right: 64, bottom: 86, left: 64 },
+          animated: true,
+        });
+      },
+      [layoutByKey]
+    );
 
     const fitTerritories = useCallback(
       (list: TerritoryRecord[]) => {
@@ -195,24 +224,27 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
       }
     }, [isMapReady, currentLocation, ownedTerritories, currentUserId, fitClusterPoints]);
 
-    const initialRegion: Region = ownedTerritories.length > 0
-      ? {
-          latitude: ownedTerritories[0].center.latitude,
-          longitude: ownedTerritories[0].center.longitude,
-          latitudeDelta: 0.0014,
-          longitudeDelta: 0.0014,
-        }
-      : FALLBACK_REGION;
+    const initialRegion: Region =
+      territoryLayouts.length > 0
+        ? {
+            latitude: territoryLayouts[0].displayCenter.latitude,
+            longitude: territoryLayouts[0].displayCenter.longitude,
+            latitudeDelta: 0.0018,
+            longitudeDelta: 0.0018,
+          }
+        : ownedTerritories.length > 0
+          ? {
+              latitude: ownedTerritories[0].center.latitude,
+              longitude: ownedTerritories[0].center.longitude,
+              latitudeDelta: 0.0018,
+              longitudeDelta: 0.0018,
+            }
+          : FALLBACK_REGION;
 
     const paletteMap = buildOpponentPaletteMap(ownedTerritories, currentUserId);
-    const pinPositions = computeDisplayPinCoordinates(ownedTerritories, currentUserId);
-    const orderedPolygons = [...ownedTerritories].sort((a, b) => {
-      const areaA =
-        typeof a.areaKm2 === 'number' ? a.areaKm2 : calculatePolygonAreaKm2(a.boundary || []) || 0;
-      const areaB =
-        typeof b.areaKm2 === 'number' ? b.areaKm2 : calculatePolygonAreaKm2(b.boundary || []) || 0;
-      return areaB - areaA;
-    });
+    const orderedLayouts = [...territoryLayouts].sort(
+      (a, b) => (b.areaKm2 ?? 0) - (a.areaKm2 ?? 0)
+    );
 
     return (
       <View style={styles.container}>
@@ -246,8 +278,9 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
           loadingBackgroundColor="#070B1B"
           loadingIndicatorColor={colors.primary}
         >
-          {/* Shared Battlefield Organic Polygons + Anchored Geographical Markers */}
-          {orderedPolygons.map((t, idx) => {
+          {/* Shared Battlefield Non-Overlapping Organic Polygons + Avatar Markers */}
+          {orderedLayouts.map((layout, idx) => {
+            const t = layout.territory;
             const theme = getTerritoryVisualTheme(t, currentUserId, paletteMap);
             if (theme.category === 'unclaimed') {
               return null;
@@ -256,23 +289,27 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
             const isMine = theme.category === 'mine';
             const keyBase = t._id || t.cellId || `terr-${idx}`;
 
-            const organicCoords = toOrganicTerritoryCoordinates(t);
+            const polygonParts =
+              layout.displayPolygons && layout.displayPolygons.length > 0
+                ? layout.displayPolygons
+                : layout.displayPolygon.length >= 3
+                  ? [{ coordinates: layout.displayPolygon, holes: [] }]
+                  : [];
             const computedArea =
-              typeof t.areaKm2 === 'number'
-                ? t.areaKm2
-                : calculatePolygonAreaKm2(t.boundary || []);
+              typeof layout.areaKm2 === 'number'
+                ? layout.areaKm2
+                : calculateTerritoryAreaKm2(t);
             const areaLabel = computedArea !== null ? formatTerritoryArea(computedArea) : '';
 
             const rawName = t.ownerName || t.ownerUsername || 'Runner';
             const shortName = isMine ? 'You' : rawName.trim().split(/\s+/)[0] || rawName;
-            const initials = getInitialsFromName(rawName);
             const normalizedRank =
               typeof t.ownerRank === 'string' && t.ownerRank.trim()
                 ? t.ownerRank.trim().startsWith('#')
                   ? t.ownerRank.trim()
                   : `#${t.ownerRank.trim()}`
                 : '';
-            const pinCoord = pinPositions.get(String(t._id || t.cellId)) || t.center;
+            const pinCoord = layout.displayCenter;
             const hasCenter =
               pinCoord &&
               typeof pinCoord.latitude === 'number' &&
@@ -280,8 +317,14 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
               Number.isFinite(pinCoord.latitude) &&
               Number.isFinite(pinCoord.longitude);
 
+            const hasValidRemote =
+              isUploadedImageAvatar(t.ownerAvatarUrl) && !failedAvatars[t.ownerAvatarUrl!];
+            const avatarSource = hasValidRemote
+              ? getResolvedAvatarSource(t.ownerAvatarUrl, t.ownerGender)
+              : getGenderAvatarAsset(t.ownerGender);
+
             const avatarTrackNeeded = Boolean(
-              t.ownerAvatarUrl && !loadedAvatars[t.ownerAvatarUrl]
+              hasValidRemote && t.ownerAvatarUrl && !loadedAvatars[t.ownerAvatarUrl]
             );
 
             // Smaller polygons get slightly higher base zIndex so nested borders stay distinct
@@ -289,12 +332,12 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
 
             return (
               <React.Fragment key={keyBase}>
-                {/* Geographical Closed Polygon Boundaries */}
-                {organicCoords.length >= 3 && (
-                  <>
+                {/* Geographical Closed MultiPolygon Boundaries */}
+                {polygonParts.map((polyPart, partIdx) => (
+                  <React.Fragment key={`${keyBase}-part-${partIdx}`}>
                     <Polygon
-                      coordinates={organicCoords}
-                      holes={[]}
+                      coordinates={polyPart.coordinates}
+                      holes={polyPart.holes}
                       strokeColor={isSelected ? 'rgba(255, 255, 255, 0.58)' : theme.glowColor}
                       fillColor="transparent"
                       strokeWidth={isSelected ? 10 : 8}
@@ -303,8 +346,8 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                     />
 
                     <Polygon
-                      coordinates={organicCoords}
-                      holes={[]}
+                      coordinates={polyPart.coordinates}
+                      holes={polyPart.holes}
                       strokeColor={isSelected ? '#FFFFFF' : theme.strokeColor}
                       fillColor={theme.fillColor}
                       strokeWidth={isSelected ? 3.5 : isMine ? 3 : 2.5}
@@ -316,8 +359,8 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                         if (!compact) onSelectTerritory(t);
                       }}
                     />
-                  </>
-                )}
+                  </React.Fragment>
+                ))}
 
                 {/* Minimal Geographical Player Avatar + Name & Area Badge */}
                 {hasCenter && (
@@ -354,27 +397,26 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                           },
                         ]}
                       >
-                        {t.ownerAvatarUrl ? (
-                          <Image
-                            source={{ uri: t.ownerAvatarUrl }}
-                            style={styles.playerAvatarImg}
-                            onLoad={() =>
+                        <Image
+                          source={avatarSource}
+                          style={styles.playerAvatarImg}
+                          onLoad={() => {
+                            if (t.ownerAvatarUrl) {
                               setLoadedAvatars((prev) => ({
                                 ...prev,
                                 [t.ownerAvatarUrl!]: true,
-                              }))
+                              }));
                             }
-                          />
-                        ) : (
-                          <Text
-                            style={[
-                              styles.playerAvatarInitials,
-                              { color: isMine ? '#27E8FF' : theme.strokeColor },
-                            ]}
-                          >
-                            {initials}
-                          </Text>
-                        )}
+                          }}
+                          onError={() => {
+                            if (t.ownerAvatarUrl) {
+                              setFailedAvatars((prev) => ({
+                                ...prev,
+                                [t.ownerAvatarUrl!]: true,
+                              }));
+                            }
+                          }}
+                        />
 
                         {!compact && normalizedRank ? (
                           <View

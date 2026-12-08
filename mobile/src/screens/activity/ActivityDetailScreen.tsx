@@ -12,9 +12,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../types/navigation';
-import { colors, borderRadius, spacing, shadows } from '../../theme/colors';
+import { colors, spacing, shadows } from '../../theme/colors';
 import { ActivityRouteMap } from '../../components/map/ActivityRouteMap';
-import { RunWarsTopBar } from '../../components/RunWarsTopBar';
 import { useAuth } from '../../context/AuthContext';
 import { activitiesApi, ActivityRecord } from '../../services/api';
 
@@ -75,16 +74,48 @@ export const ActivityDetailScreen: React.FC<Props> = ({ route, navigation }) => 
   const avgPace = activity?.avgPace || "0'00\"";
   const routeCoordinates = activity?.routeCoordinates || [];
 
-  const shortId = activity?._id ? `RW-${activity._id.slice(-4).toUpperCase()}` : 'RW-9482';
-  const sectorTag = 'Sector #B-04 Captured (+150 PTS)';
+  const avgSpeedKmh =
+    durationSeconds > 0 && distanceKm > 0
+      ? (distanceKm / (durationSeconds / 3600)).toFixed(1)
+      : '0.0';
+
+  const formattedDate = activity?.completedAt
+    ? new Date(activity.completedAt).toLocaleString(undefined, {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : 'Completed Activity';
+
+  const activityTitle = activity?.title?.trim() || 'Outdoor Run';
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <RunWarsTopBar
-        showBack={true}
-        onBackPress={() => navigation.goBack()}
-        buildVersion="V2.4"
-      />
+      {/* Clean Top Bar without Mobile Build / Pause Tour / App Logo */}
+      <View style={styles.topHud}>
+        <TouchableOpacity
+          style={styles.backBtn}
+          onPress={() => navigation.goBack()}
+          activeOpacity={0.8}
+          accessibilityLabel="Go back"
+        >
+          <Ionicons name="arrow-back" size={20} color="#FFFFFF" />
+        </TouchableOpacity>
+
+        <View style={styles.headerCenter}>
+          <Text style={styles.headerTitle} numberOfLines={1}>
+            Activity Details
+          </Text>
+          <Text style={styles.headerSub} numberOfLines={1}>
+            {formattedDate}
+          </Text>
+        </View>
+
+        <View style={styles.headerSpacer} />
+      </View>
 
       <ScrollView
         contentContainerStyle={[
@@ -94,24 +125,17 @@ export const ActivityDetailScreen: React.FC<Props> = ({ route, navigation }) => 
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.contentWrap}>
-          {/* 1. Anti-Cheat Verified Pill */}
-          <View style={styles.verifiedPill}>
-            <Ionicons
-              name="checkmark-circle"
-              size={14}
-              color={colors.primary}
-              style={{ marginRight: 6 }}
-            />
-            <Text style={styles.verifiedPillText}>ANTI-CHEAT VERIFIED RUN</Text>
-          </View>
+          <Text style={styles.mainTitle}>{activityTitle}</Text>
+          <Text style={styles.subTitle}>{formattedDate}</Text>
 
-          {/* 2. Main Sector Conquered Title */}
-          <Text style={styles.mainTitle}>SECTOR CONQUERED!</Text>
-          <Text style={styles.subTitle}>
-            Activity ID #{shortId} • Just Completed
-          </Text>
+          {errorMsg ? (
+            <View style={styles.errorBanner}>
+              <Ionicons name="alert-circle-outline" size={16} color="#FCA5A5" />
+              <Text style={styles.errorBannerText}>{errorMsg}</Text>
+            </View>
+          ) : null}
 
-          {/* 3. Stylized Dark Route Map */}
+          {/* Route Map */}
           {isLoading ? (
             <View style={styles.mapLoadingWrap}>
               <ActivityIndicator size="large" color={colors.primary} />
@@ -119,23 +143,21 @@ export const ActivityDetailScreen: React.FC<Props> = ({ route, navigation }) => 
           ) : (
             <ActivityRouteMap
               routeCoordinates={routeCoordinates}
-              sectorTag={sectorTag}
+              sectorTag={`${distanceKm.toFixed(2)} km • ${avgSpeedKmh} km/h`}
               style={styles.mapCard}
             />
           )}
 
-          {/* 4. 2x2 Telemetry Grid Cards */}
+          {/* Telemetry Grid Cards */}
           <View style={styles.gridRow}>
-            {/* Box 1: Total Distance */}
             <View style={styles.statBox}>
-              <Text style={styles.statLabel}>TOTAL DISTANCE</Text>
+              <Text style={styles.statLabel}>DISTANCE</Text>
               <View style={styles.valueRow}>
                 <Text style={styles.statValWhite}>{distanceKm.toFixed(2)}</Text>
                 <Text style={styles.statUnit}> km</Text>
               </View>
             </View>
 
-            {/* Box 2: Duration */}
             <View style={styles.statBox}>
               <Text style={styles.statLabel}>DURATION</Text>
               <View style={styles.valueRow}>
@@ -145,57 +167,46 @@ export const ActivityDetailScreen: React.FC<Props> = ({ route, navigation }) => 
           </View>
 
           <View style={styles.gridRow}>
-            {/* Box 3: Avg Pace */}
             <View style={styles.statBox}>
-              <Text style={styles.statLabel}>AVG PACE</Text>
+              <Text style={styles.statLabel}>AVG SPEED</Text>
               <View style={styles.valueRow}>
-                <Text style={styles.statValGreen}>{avgPace}</Text>
-                <Text style={styles.statUnit}> /km</Text>
+                <Text style={styles.statValGreen}>{avgSpeedKmh}</Text>
+                <Text style={styles.statUnit}> km/h</Text>
               </View>
             </View>
 
-            {/* Box 4: Est. Calories */}
             <View style={styles.statBox}>
-              <Text style={styles.statLabel}>EST. CALORIES</Text>
+              <Text style={styles.statLabel}>AVG PACE</Text>
+              <View style={styles.valueRow}>
+                <Text style={styles.statValWhite}>{avgPace}</Text>
+                <Text style={styles.statUnit}> /km</Text>
+              </View>
+            </View>
+          </View>
+
+          <View style={styles.gridRow}>
+            <View style={styles.statBox}>
+              <Text style={styles.statLabel}>CALORIES</Text>
               <View style={styles.valueRow}>
                 <Text style={styles.statValAmber}>{Math.round(calories)}</Text>
                 <Text style={styles.statUnit}> kcal</Text>
               </View>
             </View>
-          </View>
 
-          {/* 5. Territory Engine Scoring Card */}
-          <View style={styles.scoringCard}>
-            <View style={styles.scoringHeader}>
-              <Text style={styles.scoringTitle}>Territory Engine Scoring</Text>
-              <View style={styles.xpBadge}>
-                <Text style={styles.xpBadgeText}>+275 DOMINANCE XP</Text>
-              </View>
-            </View>
-
-            <View style={styles.scoringList}>
-              <View style={styles.scoreRow}>
-                <Text style={styles.scoreBullet}>• Rival Sector Conquest (#B-04):</Text>
-                <Text style={styles.scorePtsRed}>+150 pts</Text>
-              </View>
-
-              <View style={styles.scoreRow}>
-                <Text style={styles.scoreBullet}>• Sector Claim Bonus (New Grid):</Text>
-                <Text style={styles.scorePtsGreen}>+100 pts</Text>
-              </View>
-
-              <View style={styles.scoreRow}>
-                <Text style={styles.scoreBullet}>• Route Defense Consolidation:</Text>
-                <Text style={styles.scorePtsCyan}>+25 pts</Text>
+            <View style={styles.statBox}>
+              <Text style={styles.statLabel}>ROUTE POINTS</Text>
+              <View style={styles.valueRow}>
+                <Text style={styles.statValCyan}>{routeCoordinates.length}</Text>
+                <Text style={styles.statUnit}> pts</Text>
               </View>
             </View>
           </View>
 
-          {/* 6. Bottom Action Bar (View Map / Home) */}
+          {/* Bottom Action Bar */}
           <View style={styles.bottomBar}>
             <TouchableOpacity
               style={styles.viewMapBtn}
-              onPress={() => navigation.navigate('Main', { screen: 'MapTab' } as any)}
+              onPress={() => navigation.navigate('Main', { screen: 'TerritoryTab' } as any)}
               activeOpacity={0.82}
             >
               <Ionicons
@@ -204,21 +215,14 @@ export const ActivityDetailScreen: React.FC<Props> = ({ route, navigation }) => 
                 color="#070A0F"
                 style={{ marginRight: 8 }}
               />
-              <Text style={styles.viewMapText}>VIEW MAP</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.centerSparkleBtn}
-              activeOpacity={0.85}
-              onPress={() => navigation.navigate('Main', { screen: 'MapTab' } as any)}
-            >
-              <Ionicons name="sparkles" size={20} color={colors.primary} />
+              <Text style={styles.viewMapText}>VIEW TERRITORIES</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               style={styles.homeIconBtn}
               onPress={() => navigation.navigate('Main', { screen: 'HomeTab' } as any)}
               activeOpacity={0.82}
+              accessibilityLabel="Go to Home"
             >
               <Ionicons name="home" size={20} color="#FFFFFF" />
             </TouchableOpacity>
@@ -234,6 +238,45 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
+  topHud: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: colors.background,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1E293B',
+  },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#111622',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#1E293B',
+  },
+  headerCenter: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: 12,
+  },
+  headerTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  headerSub: {
+    fontSize: 11,
+    color: '#94A3B8',
+    fontWeight: '500',
+    marginTop: 1,
+  },
+  headerSpacer: {
+    width: 38,
+  },
   scrollContent: {
     paddingHorizontal: spacing.md,
     paddingTop: spacing.md,
@@ -247,28 +290,11 @@ const styles = StyleSheet.create({
   contentWrap: {
     alignItems: 'center',
   },
-  verifiedPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 255, 135, 0.08)',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 255, 135, 0.4)',
-    borderRadius: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    marginBottom: 10,
-  },
-  verifiedPillText: {
-    color: colors.primary,
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
   mainTitle: {
-    fontSize: 26,
+    fontSize: 22,
     fontWeight: '900',
     color: '#FFFFFF',
-    letterSpacing: 0.5,
+    letterSpacing: 0.3,
     textAlign: 'center',
     marginBottom: 4,
   },
@@ -277,6 +303,25 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginBottom: 16,
     textAlign: 'center',
+  },
+  errorBanner: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(220, 38, 38, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.45)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  errorBannerText: {
+    flex: 1,
+    color: '#FECACA',
+    fontSize: 12,
+    fontWeight: '600',
   },
   mapLoadingWrap: {
     height: 190,

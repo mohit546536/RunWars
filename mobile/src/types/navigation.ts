@@ -1,5 +1,5 @@
 import type { NavigatorScreenParams } from '@react-navigation/native';
-import type { ActivityRecord } from '../services/api';
+import type { ActivityRecord, UserGender } from '../services/api';
 
 export type MainTabParamList = {
   HomeTab: undefined;
@@ -17,6 +17,8 @@ export type AuthStackParamList = {
     fullName?: string;
     username?: string;
     password?: string;
+    age?: number;
+    gender?: UserGender;
     devOtp?: string;
     isDevMock?: boolean;
   };
@@ -44,4 +46,11 @@ export type RootStackParamList = {
     initialData?: ActivityRecord;
   };
   EditProfile: undefined;
+  ProfileCompletion: undefined;
+  EventDetail: { eventId: string };
+  EventLeaderboard: { eventId: string; eventTitle?: string };
+  PointsHistory: undefined;
+  StreakDetails: undefined;
+  Notifications: undefined;
+  AdminDashboard: undefined;
 };

@@ -22,7 +22,7 @@ import {
 import {
   EnrichedTerritoryRecord,
   buildOpponentPaletteMap,
-  calculatePolygonAreaKm2,
+  calculateTerritoryAreaKm2,
   formatRemainingOwnership,
   formatRunDistanceKm,
   formatTerritoryArea,
@@ -137,12 +137,16 @@ export const TerritoryScreen: React.FC = () => {
               item.ownerUsername !== 'unclaimed'
           )
           .map((item) => {
-            const areaKm2 = calculatePolygonAreaKm2(item.boundary || []);
+            const areaKm2 = calculateTerritoryAreaKm2(item);
             const ownerPlayer = item.ownerId ? playerMap[String(item.ownerId)] : undefined;
             const ownerAvatarUrl =
               ownerPlayer?.avatarUrl ||
               item.ownerAvatarUrl ||
               (activeUid && String(item.ownerId) === activeUid ? user?.avatarUrl : undefined);
+            const ownerGender =
+              ownerPlayer?.gender ||
+              item.ownerGender ||
+              (activeUid && String(item.ownerId) === activeUid ? user?.gender : undefined);
             const rawRank =
               (ownerPlayer && typeof ownerPlayer.rank === 'number' ? `#${ownerPlayer.rank}` : undefined) ||
               item.ownerRank ||
@@ -152,6 +156,7 @@ export const TerritoryScreen: React.FC = () => {
               ...item,
               areaKm2,
               ownerAvatarUrl: ownerAvatarUrl || undefined,
+              ownerGender: ownerGender || undefined,
               ownerRank:
                 typeof rawRank === 'string' && rawRank.trim()
                   ? rawRank.trim()
@@ -186,7 +191,7 @@ export const TerritoryScreen: React.FC = () => {
         setIsLoading(false);
       }
     }
-  }, [token, authUserId, user?.avatarUrl]);
+  }, [token, authUserId, user?.avatarUrl, user?.gender]);
 
   // Refresh data & trigger map resize whenever Territory tab gains focus
   useFocusEffect(
@@ -250,7 +255,7 @@ export const TerritoryScreen: React.FC = () => {
     const areaKm2 =
       typeof selectedTerritory.areaKm2 === 'number'
         ? selectedTerritory.areaKm2
-        : calculatePolygonAreaKm2(selectedTerritory.boundary || []);
+        : calculateTerritoryAreaKm2(selectedTerritory);
     const areaText = areaKm2 !== null ? formatTerritoryArea(areaKm2) : 'Unavailable';
 
     const rankText =
@@ -291,7 +296,8 @@ export const TerritoryScreen: React.FC = () => {
             <View style={styles.detailHeaderLeft}>
               <PlayerAvatar
                 name={ownerName}
-                avatarUrl={selectedTerritory.ownerAvatarUrl}
+                avatarUrl={ownerProfile?.avatarUrl || selectedTerritory.ownerAvatarUrl}
+                gender={ownerProfile?.gender || selectedTerritory.ownerGender}
                 size={40}
                 tone={isMine ? 'cyan' : 'gold'}
                 badgeText={rankText !== 'Unavailable' ? rankText : undefined}

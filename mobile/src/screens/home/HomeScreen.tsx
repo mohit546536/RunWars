@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,14 +8,12 @@ import {
   ActivityIndicator,
   Animated,
   RefreshControl,
-  Alert,
-  Platform,
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
-import { CompositeScreenProps } from '@react-navigation/native';
+import { CompositeScreenProps, useFocusEffect } from '@react-navigation/native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { MainTabParamList, RootStackParamList } from '../../types/navigation';
 import { colors, shadows } from '../../theme/colors';
@@ -28,6 +26,8 @@ import { ActivityCard } from '../../components/ActivityCard';
 import { TerritoryMapView } from '../../components/territory/TerritoryMapView';
 import { useAuth } from '../../context/AuthContext';
 import { useRunning } from '../../context/RunningContext';
+import { TopGamificationBar } from '../../components/TopGamificationBar';
+import { useGamificationSummary } from '../../hooks/useGamificationSummary';
 import {
   activitiesApi,
   ActivitySummary,
@@ -36,7 +36,7 @@ import {
 } from '../../services/api';
 import {
   EnrichedTerritoryRecord,
-  calculatePolygonAreaKm2,
+  calculateTerritoryAreaKm2,
 } from '../../utils/territory';
 
 type Props = CompositeScreenProps<
@@ -45,8 +45,14 @@ type Props = CompositeScreenProps<
 >;
 
 export const HomeScreen: React.FC<Props> = ({ navigation }) => {
-  const { user, token, logout } = useAuth();
+  const { user, token } = useAuth();
   const { isRunning, isPaused, distanceKm, elapsedSeconds, finishTrigger } = useRunning();
+  const {
+    streak,
+    points,
+    unreadNotifications,
+    refresh: refreshGamification,
+  } = useGamificationSummary(token, finishTrigger);
   const { width: windowWidth } = useWindowDimensions();
   const isDesktop = windowWidth >= 768;
 
@@ -76,7 +82,7 @@ export const HomeScreen: React.FC<Props> = ({ navigation }) => {
     ]).start();
   }, []);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     if (!token) {
       setIsLoading(false);
       return;
@@ -86,6 +92,7 @@ export const HomeScreen: React.FC<Props> = ({ navigation }) => {
         activitiesApi.getSummary(token),
         territoryApi.getMyTerritories(token),
         territoryApi.getTerritories(undefined, undefined, undefined, undefined, token),
+        refreshGamification(),
       ]);
 
       if (activityRes.status === 'fulfilled') {
@@ -114,7 +121,7 @@ export const HomeScreen: React.FC<Props> = ({ navigation }) => {
             )
             .map((item) => ({
               ...item,
-              areaKm2: calculatePolygonAreaKm2(item.boundary || []),
+              areaKm2: calculateTerritoryAreaKm2(item),
             }))
         );
       } else {
@@ -124,45 +131,28 @@ export const HomeScreen: React.FC<Props> = ({ navigation }) => {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  };
+  }, [token]);
 
   useEffect(() => {
     loadData();
-  }, [token]);
+  }, [loadData]);
 
-  // Automatically refresh home summary when a run finishes and saves
+  useFocusEffect(
+    useCallback(() => {
+      loadData();
+    }, [loadData])
+  );
+
+  // Automatically refresh home summary when a run finishes or deletes
   useEffect(() => {
     if (finishTrigger > 0) {
       loadData();
     }
-  }, [finishTrigger]);
+  }, [finishTrigger, loadData]);
 
   const onRefresh = () => {
     setIsRefreshing(true);
     loadData();
-  };
-
-  const confirmLogout = () => {
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-        const confirmed = window.confirm(
-          'Are you sure you want to log out of your RunWars account?'
-        );
-        if (confirmed) {
-          logout();
-        }
-        return;
-      }
-    }
-
-    Alert.alert(
-      'Log Out',
-      'Are you sure you want to log out of your RunWars account?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Log Out', style: 'destructive', onPress: () => logout() },
-      ]
-    );
   };
 
   // Safe genuine data defaults
@@ -213,6 +203,7 @@ export const HomeScreen: React.FC<Props> = ({ navigation }) => {
               <PlayerAvatar
                 name={user?.fullName}
                 avatarUrl={user?.avatarUrl}
+                gender={user?.gender}
                 size={50}
                 tone="purple"
               />
@@ -243,17 +234,18 @@ export const HomeScreen: React.FC<Props> = ({ navigation }) => {
                   <Text style={styles.heartUnit}>km run</Text>
                 </View>
               </View>
-
-              <TouchableOpacity
-                style={styles.logoutIconBtn}
-                onPress={confirmLogout}
-                activeOpacity={0.8}
-                accessibilityLabel="Log out"
-              >
-                <Ionicons name="log-out-outline" size={18} color={colors.pink} />
-              </TouchableOpacity>
             </View>
           </View>
+
+          <TopGamificationBar
+            currentStreak={streak?.currentStreak ?? 0}
+            ranToday={streak?.ranToday}
+            pointsBalance={points?.balance ?? 0}
+            unreadCount={unreadNotifications}
+            onPressStreak={() => navigation.navigate('StreakDetails')}
+            onPressPoints={() => navigation.navigate('PointsHistory')}
+            onPressNotifications={() => navigation.navigate('Notifications')}
+          />
 
           {/* B. Prominent Glowing Circular RUN Battle Action */}
           <GlowingCard glow="cyan" style={styles.runArenaCard}>
@@ -310,7 +302,36 @@ export const HomeScreen: React.FC<Props> = ({ navigation }) => {
             </View>
           </GlowingCard>
 
-          {/* C. Territory Preview Card (Genuine Map Preview & Stats) */}
+          {/* C. Today's Activity (Primary section directly above Territory Overview) */}
+          <SectionHeader title="Today's Activity" accentColor={colors.neonCyan} />
+
+          <View style={styles.statsRow}>
+            <StatTile
+              label="Distance"
+              value={todayDistance > 0 ? todayDistance.toFixed(2) : '0.00'}
+              unit="km"
+              icon="flag-outline"
+              accentColor={colors.neonCyan}
+            />
+            <View style={styles.statGap} />
+            <StatTile
+              label="Calories"
+              value={todayCalories.toString()}
+              unit="kcal"
+              icon="flame-outline"
+              accentColor={colors.gold}
+            />
+            <View style={styles.statGap} />
+            <StatTile
+              label="Time"
+              value={todayDuration.toString()}
+              unit="min"
+              icon="time-outline"
+              accentColor={colors.electricBlue}
+            />
+          </View>
+
+          {/* D. Territory Overview Card (Immediately below Today's Activity) */}
           <SectionHeader
             title="Territory Overview"
             subtitle="Shared Battlefield"
@@ -418,35 +439,6 @@ export const HomeScreen: React.FC<Props> = ({ navigation }) => {
               <Ionicons name="arrow-forward" size={16} color={colors.neonCyan} />
             </TouchableOpacity>
           </GlowingCard>
-
-          {/* D. Fitness Statistics */}
-          <SectionHeader title="Today's Activity" accentColor={colors.neonCyan} />
-
-          <View style={styles.statsRow}>
-            <StatTile
-              label="Distance"
-              value={todayDistance > 0 ? todayDistance.toFixed(2) : '0.00'}
-              unit="km"
-              icon="flag-outline"
-              accentColor={colors.neonCyan}
-            />
-            <View style={styles.statGap} />
-            <StatTile
-              label="Calories"
-              value={todayCalories.toString()}
-              unit="kcal"
-              icon="flame-outline"
-              accentColor={colors.gold}
-            />
-            <View style={styles.statGap} />
-            <StatTile
-              label="Time"
-              value={todayDuration.toString()}
-              unit="min"
-              icon="time-outline"
-              accentColor={colors.electricBlue}
-            />
-          </View>
 
           {/* Career All-Time Stats Grid (Genuine Backend Summary Only) */}
           <SectionHeader title="Career Stats" accentColor={colors.purple} />
@@ -706,16 +698,6 @@ const styles = StyleSheet.create({
     fontSize: 8.5,
     fontWeight: '700',
     color: '#FDA4AF',
-  },
-  logoutIconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 84, 126, 0.35)',
-    justifyContent: 'center',
-    alignItems: 'center',
   },
   runArenaCard: {
     backgroundColor: '#101736',

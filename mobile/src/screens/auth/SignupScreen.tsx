@@ -19,7 +19,9 @@ import { AuthStackParamList, RootStackParamList } from '../../types/navigation';
 import { colors, shadows } from '../../theme/colors';
 import { InputField } from '../../components/InputField';
 import { Button } from '../../components/Button';
-import { authApi } from '../../services/api';
+import { GenderSelector } from '../../components/GenderSelector';
+import { authApi, UserGender } from '../../services/api';
+import { isValidUserGender } from '../../utils/avatars';
 
 type Props = CompositeScreenProps<
   NativeStackScreenProps<AuthStackParamList, 'Signup'>,
@@ -33,6 +35,8 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [age, setAge] = useState('');
+  const [gender, setGender] = useState<UserGender | null>(null);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -84,6 +88,20 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
       newErrors.email = 'Please enter a valid email address.';
     }
 
+    const trimmedAge = age.trim();
+    const parsedAge = Number(trimmedAge);
+    if (!trimmedAge) {
+      newErrors.age = 'Age is required.';
+    } else if (!/^\d+$/.test(trimmedAge) || !Number.isInteger(parsedAge)) {
+      newErrors.age = 'Age must be a valid whole number.';
+    } else if (parsedAge < 1 || parsedAge > 120) {
+      newErrors.age = 'Please enter a realistic age between 1 and 120.';
+    }
+
+    if (!gender || !isValidUserGender(gender)) {
+      newErrors.gender = 'Please select your gender.';
+    }
+
     if (!password) {
       newErrors.password = 'Password is required.';
     } else if (password.length < 6) {
@@ -101,8 +119,9 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
   };
 
   const handleSendOtp = async () => {
-    if (!validate()) return;
+    if (!validate() || !gender) return;
 
+    const parsedAge = Number(age.trim());
     setIsLoading(true);
     setApiError('');
 
@@ -114,6 +133,8 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
         fullName: fullName.trim(),
         username: username.trim(),
         password,
+        age: parsedAge,
+        gender,
         devOtp: res.devOtp,
         isDevMock: res.isDevMock,
       });
@@ -229,6 +250,31 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
                 autoCapitalize="none"
                 leftIcon="mail-outline"
                 error={errors.email}
+              />
+
+              {/* Mandatory Numeric Age */}
+              <InputField
+                label="Age"
+                placeholder="e.g. 24"
+                value={age}
+                onChangeText={(text) => {
+                  setAge(text);
+                  if (errors.age) setErrors((prev) => ({ ...prev, age: '' }));
+                }}
+                keyboardType="numeric"
+                leftIcon="calendar-outline"
+                error={errors.age}
+              />
+
+              {/* Mandatory Gender Selection (no default selection) */}
+              <GenderSelector
+                label="Gender"
+                value={gender}
+                onChange={(selectedGender) => {
+                  setGender(selectedGender);
+                  if (errors.gender) setErrors((prev) => ({ ...prev, gender: '' }));
+                }}
+                error={errors.gender}
               />
 
               {/* Password */}

@@ -16,15 +16,16 @@ import { colors, shadows } from '../../theme/colors';
 import { TerritoryRecord } from '../../services/api';
 import {
   EnrichedTerritoryRecord,
+  TerritoryDisplayLayout,
   buildOpponentPaletteMap,
-  calculatePolygonAreaKm2,
+  calculateTerritoryAreaKm2,
   clusterTerritoriesByProximity,
-  computeDisplayPinCoordinates,
+  computeNonOverlappingTerritoryLayouts,
   formatTerritoryArea,
   getTerritoryVisualTheme,
   haversineDistanceKm,
-  toOrganicTerritoryCoordinates,
 } from '../../utils/territory';
+import { getGenderAvatarWebUri, getResolvedAvatarWebUri } from '../../utils/avatars';
 import { getInitialsFromName } from '../PlayerAvatar';
 import { TerritoryMapViewProps, TerritoryMapViewRef } from './TerritoryMapView.types';
 
@@ -74,7 +75,7 @@ function buildTerritoryMarkerHtml(params: {
   const computedArea =
     typeof territory.areaKm2 === 'number'
       ? territory.areaKm2
-      : calculatePolygonAreaKm2(territory.boundary || []);
+      : calculateTerritoryAreaKm2(territory);
   const areaLabel =
     computedArea !== null ? formatTerritoryArea(computedArea) : '';
 
@@ -103,8 +104,17 @@ function buildTerritoryMarkerHtml(params: {
     !compact && normalizedRank === '#1'
       ? `<div class="rw-crown-badge" aria-hidden="true">👑</div>`
       : '';
-  const avatarInner = territory.ownerAvatarUrl
-    ? `<img src="${escapeHtml(territory.ownerAvatarUrl)}" alt="${displayName}" class="rw-avatar-img" />`
+  const resolvedAvatarUri = getResolvedAvatarWebUri(
+    territory.ownerAvatarUrl,
+    territory.ownerGender
+  );
+  const fallbackGenderUri = getGenderAvatarWebUri(territory.ownerGender);
+  const avatarInner = resolvedAvatarUri
+    ? `<img src="${escapeHtml(resolvedAvatarUri)}" alt="${displayName}" class="rw-avatar-img" ${
+        fallbackGenderUri && fallbackGenderUri !== resolvedAvatarUri
+          ? `onerror="this.onerror=null;this.src='${escapeHtml(fallbackGenderUri)}';"`
+          : ''
+      } />`
     : `<span class="rw-avatar-initials" style="color:${
         isMine ? '#27E8FF' : strokeColor
       };">${initials}</span>`;
@@ -163,6 +173,19 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
         ),
       [territories]
     );
+
+    const territoryLayouts = React.useMemo(
+      () => computeNonOverlappingTerritoryLayouts(ownedTerritories, currentUserId),
+      [ownedTerritories, currentUserId]
+    );
+
+    const layoutByKey = React.useMemo(() => {
+      const map = new Map<string, TerritoryDisplayLayout>();
+      territoryLayouts.forEach((layout) => {
+        map.set(String(layout.territory._id || layout.territory.cellId), layout);
+      });
+      return map;
+    }, [territoryLayouts]);
 
     // 1. Inject Leaflet CSS, JS & Dark-themed Territory tile + geographical marker CSS
     useEffect(() => {
@@ -441,31 +464,46 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
       []
     );
 
-    const fitClusterBounds = useCallback((list: TerritoryRecord[]) => {
-      const L = (window as any).L;
-      if (!L || !leafletMapRef.current || list.length === 0) return;
-      leafletMapRef.current.invalidateSize({ pan: true, animate: false });
+    const fitClusterBounds = useCallback(
+      (list: TerritoryRecord[]) => {
+        const L = (window as any).L;
+        if (!L || !leafletMapRef.current || list.length === 0) return;
+        leafletMapRef.current.invalidateSize({ pan: true, animate: false });
 
-      // Include real boundary vertices so small cells frame snugly
-      const allPts: [number, number][] = [];
-      list.forEach((t) => {
-        if (Array.isArray(t.boundary) && t.boundary.length >= 3) {
-          t.boundary.forEach((b) => allPts.push([b.latitude, b.longitude]));
-        } else if (t.center) {
-          allPts.push([t.center.latitude, t.center.longitude]);
-        }
-      });
+        // Include separated display polygon vertices so adjacent territories frame cleanly without clipping
+        const allPts: [number, number][] = [];
+        list.forEach((t) => {
+          const layout = layoutByKey.get(String(t._id || t.cellId));
+          const ctr = layout?.displayCenter || t.center;
+          const nearbyParts = (layout?.displayPolygons || []).filter((part) => {
+            if (!part.coordinates.length || !ctr) return true;
+            return haversineDistanceKm(ctr, part.coordinates[0]) <= 15;
+          });
+          const ptsList = nearbyParts.length > 0
+            ? nearbyParts.flatMap((part) => part.coordinates)
+            : layout?.displayPolygon?.length
+              ? layout.displayPolygon
+              : t.boundary;
 
-      if (allPts.length === 0) return;
-      if (allPts.length === 1) {
-        leafletMapRef.current.flyTo(allPts[0], 18, { duration: 0.45 });
-      } else {
-        leafletMapRef.current.fitBounds(L.latLngBounds(allPts), {
-          padding: [68, 68],
-          maxZoom: 18.8,
+          if (Array.isArray(ptsList) && ptsList.length >= 3) {
+            ptsList.forEach((b) => allPts.push([b.latitude, b.longitude]));
+          } else if (ctr) {
+            allPts.push([ctr.latitude, ctr.longitude]);
+          }
         });
-      }
-    }, []);
+
+        if (allPts.length === 0) return;
+        if (allPts.length === 1) {
+          leafletMapRef.current.flyTo(allPts[0], 18, { duration: 0.45 });
+        } else {
+          leafletMapRef.current.fitBounds(L.latLngBounds(allPts), {
+            padding: [68, 68],
+            maxZoom: 18.8,
+          });
+        }
+      },
+      [layoutByKey]
+    );
 
     const fitTerritories = useCallback(
       (list: TerritoryRecord[]) => {
@@ -527,18 +565,12 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
       markersLayerRef.current.clearLayers();
 
       const paletteMap = buildOpponentPaletteMap(ownedTerritories, currentUserId);
-      const pinPositions = computeDisplayPinCoordinates(ownedTerritories, currentUserId);
+      const orderedLayouts = [...territoryLayouts].sort(
+        (a, b) => (b.areaKm2 ?? 0) - (a.areaKm2 ?? 0)
+      );
 
-      // Draw larger polygons first so smaller nested/adjacent polygons stay clearly interactive & visible
-      const sortedTerritories = [...ownedTerritories].sort((a, b) => {
-        const areaA =
-          typeof a.areaKm2 === 'number' ? a.areaKm2 : calculatePolygonAreaKm2(a.boundary || []) || 0;
-        const areaB =
-          typeof b.areaKm2 === 'number' ? b.areaKm2 : calculatePolygonAreaKm2(b.boundary || []) || 0;
-        return areaB - areaA;
-      });
-
-      sortedTerritories.forEach((t) => {
+      orderedLayouts.forEach((layout) => {
+        const t = layout.territory;
         const theme = getTerritoryVisualTheme(t, currentUserId, paletteMap);
         if (theme.category === 'unclaimed') {
           return;
@@ -546,12 +578,20 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
         const isSelected = Boolean(selectedTerritory && selectedTerritory._id === t._id);
         const isMine = theme.category === 'mine';
 
-        const organicCoords = toOrganicTerritoryCoordinates(t);
-        if (organicCoords.length >= 3) {
-          const latLngs = organicCoords.map((p) => [p.latitude, p.longitude]);
+        const polygonParts =
+          layout.displayPolygons && layout.displayPolygons.length > 0
+            ? layout.displayPolygons
+            : layout.displayPolygon.length >= 3
+              ? [{ coordinates: layout.displayPolygon, holes: [] }]
+              : [];
+
+        polygonParts.forEach((polyPart) => {
+          const outerLatLngs = polyPart.coordinates.map((p) => [p.latitude, p.longitude]);
+          const holeLatLngs = polyPart.holes.map((h) => h.map((p) => [p.latitude, p.longitude]));
+          const leafletRings = holeLatLngs.length > 0 ? [outerLatLngs, ...holeLatLngs] : outerLatLngs;
 
           // Outer glow halo polygon
-          L.polygon(latLngs, {
+          L.polygon(outerLatLngs, {
             color: isSelected ? '#FFFFFF' : theme.glowColor,
             weight: isSelected ? 12 : 9,
             opacity: isSelected ? 0.65 : 0.48,
@@ -560,8 +600,8 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
             interactive: false,
           }).addTo(polygonsLayerRef.current);
 
-          // Primary bright stroke + translucent colored fill
-          const poly = L.polygon(latLngs, {
+          // Primary bright stroke + translucent colored fill (supporting MultiPolygon islands & holes)
+          const poly = L.polygon(leafletRings, {
             color: isSelected ? '#FFFFFF' : theme.strokeColor,
             weight: isSelected ? 3.5 : isMine ? 3 : 2.5,
             fillColor: theme.strokeColor,
@@ -578,10 +618,10 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
           }
 
           poly.addTo(polygonsLayerRef.current);
-        }
+        });
 
-        // Player avatar + minimal name & area pill anchored inside territory (spread cleanly if overlapping)
-        const pinCoord = pinPositions.get(String(t._id || t.cellId)) || t.center;
+        // Player avatar + minimal name & area pill anchored inside territory (non-overlapping)
+        const pinCoord = layout.displayCenter;
         if (
           pinCoord &&
           typeof pinCoord.latitude === 'number' &&
@@ -624,7 +664,15 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
           }
         }
       });
-    }, [isLeafletReady, ownedTerritories, selectedTerritory, currentUserId, compact, onSelectTerritory]);
+    }, [
+      isLeafletReady,
+      ownedTerritories,
+      territoryLayouts,
+      selectedTerritory,
+      currentUserId,
+      compact,
+      onSelectTerritory,
+    ]);
 
     return (
       <View style={styles.container}>

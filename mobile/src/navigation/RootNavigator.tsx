@@ -14,7 +14,14 @@ import { MapScreen } from '../screens/map/MapScreen';
 import { ActivityHistoryScreen } from '../screens/activity/ActivityHistoryScreen';
 import { ActivityDetailScreen } from '../screens/activity/ActivityDetailScreen';
 import { EditProfileScreen } from '../screens/profile/EditProfileScreen';
-import { useAuth } from '../context/AuthContext';
+import { ProfileCompletionScreen } from '../screens/profile/ProfileCompletionScreen';
+import { EventDetailScreen } from '../screens/events/EventDetailScreen';
+import { EventLeaderboardScreen } from '../screens/events/EventLeaderboardScreen';
+import { PointsHistoryScreen } from '../screens/gamification/PointsHistoryScreen';
+import { StreakDetailsScreen } from '../screens/gamification/StreakDetailsScreen';
+import { NotificationsScreen } from '../screens/gamification/NotificationsScreen';
+import { AdminDashboardScreen } from '../screens/admin/AdminDashboardScreen';
+import { useAuth, isProfileComplete } from '../context/AuthContext';
 import { colors } from '../theme/colors';
 
 const RootStack = createNativeStackNavigator<RootStackParamList>();
@@ -46,6 +53,7 @@ const AuthNavigator: React.FC = () => {
 
 export const RootNavigator: React.FC = () => {
   const { user, isLoading } = useAuth();
+  const profileComplete = isProfileComplete(user);
 
   if (isLoading) {
     return (
@@ -63,29 +71,63 @@ export const RootNavigator: React.FC = () => {
       }}
     >
       {user ? (
-        <>
-          <RootStack.Screen name="Main" component={BottomTabNavigator} />
-          <RootStack.Screen
-            name="RunningMap"
-            component={MapScreen}
-            options={{ animation: 'slide_from_bottom' }}
-          />
-          <RootStack.Screen
-            name="ActivityHistory"
-            component={ActivityHistoryScreen}
-            options={{ animation: 'slide_from_right' }}
-          />
-          <RootStack.Screen
-            name="ActivityDetail"
-            component={ActivityDetailScreen}
-            options={{ animation: 'slide_from_right' }}
-          />
-          <RootStack.Screen
-            name="EditProfile"
-            component={EditProfileScreen}
-            options={{ animation: 'slide_from_right' }}
-          />
-        </>
+        profileComplete ? (
+          <>
+            <RootStack.Screen name="Main" component={BottomTabNavigator} />
+            <RootStack.Screen
+              name="RunningMap"
+              component={MapScreen}
+              options={{ animation: 'slide_from_bottom' }}
+            />
+            <RootStack.Screen
+              name="ActivityHistory"
+              component={ActivityHistoryScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <RootStack.Screen
+              name="ActivityDetail"
+              component={ActivityDetailScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <RootStack.Screen
+              name="EditProfile"
+              component={EditProfileScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <RootStack.Screen
+              name="EventDetail"
+              component={EventDetailScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <RootStack.Screen
+              name="EventLeaderboard"
+              component={EventLeaderboardScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <RootStack.Screen
+              name="PointsHistory"
+              component={PointsHistoryScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <RootStack.Screen
+              name="StreakDetails"
+              component={StreakDetailsScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <RootStack.Screen
+              name="Notifications"
+              component={NotificationsScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <RootStack.Screen
+              name="AdminDashboard"
+              component={AdminDashboardScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+          </>
+        ) : (
+          <RootStack.Screen name="ProfileCompletion" component={ProfileCompletionScreen} />
+        )
       ) : (
         <RootStack.Screen name="Auth" component={AuthNavigator} />
       )}

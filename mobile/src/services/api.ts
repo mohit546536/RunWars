@@ -1,4 +1,10 @@
 import { Platform } from 'react-native';
+import { UserGender, VALID_GENDERS } from '../utils/avatars';
+
+export { VALID_GENDERS };
+export type { UserGender };
+
+const DEFAULT_PRODUCTION_API_URL = 'https://runwars-backend-eyco.onrender.com';
 
 const API_URL_PLACEHOLDERS = [
   'your-render-service',
@@ -9,7 +15,7 @@ const API_URL_PLACEHOLDERS = [
 ];
 
 const MISSING_PROD_API_ERROR =
-  'RunWars API URL is not configured for production. Set EXPO_PUBLIC_API_URL in mobile/.env before building the release APK.';
+  'RunWars API URL is invalid for production. Configure an HTTPS EXPO_PUBLIC_API_URL before building the release APK.';
 
 function normalizeBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
@@ -25,6 +31,10 @@ function isLocalDevelopmentUrl(url: string): boolean {
   return /^https?:\/\/(127\.0\.0\.1|localhost|10\.0\.2\.2)(:\d+)?$/i.test(url.trim());
 }
 
+function isHttpsUrl(url: string): boolean {
+  return /^https:\/\/[^\s/$.?#].[^\s]*$/i.test(url.trim());
+}
+
 interface ResolvedApiConfig {
   baseUrl: string;
   isConfigured: boolean;
@@ -33,19 +43,18 @@ interface ResolvedApiConfig {
 
 const resolveApiConfig = (): ResolvedApiConfig => {
   const configuredRaw = process.env.EXPO_PUBLIC_API_URL?.trim() || '';
-
-  if (configuredRaw && !isPlaceholderUrl(configuredRaw)) {
-    return {
-      baseUrl: normalizeBaseUrl(configuredRaw),
-      isConfigured: true,
-      configError: null,
-    };
-  }
-
   const isDevRuntime =
     typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !== 'production';
 
   if (isDevRuntime) {
+    if (configuredRaw && !isPlaceholderUrl(configuredRaw)) {
+      return {
+        baseUrl: normalizeBaseUrl(configuredRaw),
+        isConfigured: true,
+        configError: null,
+      };
+    }
+
     if (Platform.OS === 'android') {
       if (process.env.EXPO_PUBLIC_USE_EMULATOR === 'true') {
         return { baseUrl: 'http://10.0.2.2:5000', isConfigured: true, configError: null };
@@ -55,11 +64,44 @@ const resolveApiConfig = (): ResolvedApiConfig => {
     return { baseUrl: 'http://localhost:5000', isConfigured: true, configError: null };
   }
 
-  // Production / release builds without EXPO_PUBLIC_API_URL must not silently point at localhost/127.0.0.1
+  // Production / release builds must never accidentally target localhost, 127.0.0.1, or cleartext HTTP
+  if (configuredRaw && !isPlaceholderUrl(configuredRaw)) {
+    const normalized = normalizeBaseUrl(configuredRaw);
+    if (isHttpsUrl(normalized)) {
+      return {
+        baseUrl: normalized,
+        isConfigured: true,
+        configError: null,
+      };
+    }
+    if (
+      process.env.EXPO_PUBLIC_ALLOW_LOCAL_IN_RELEASE === 'true' &&
+      isLocalDevelopmentUrl(normalized)
+    ) {
+      return {
+        baseUrl: normalized,
+        isConfigured: true,
+        configError: null,
+      };
+    }
+    if (isLocalDevelopmentUrl(normalized)) {
+      return {
+        baseUrl: DEFAULT_PRODUCTION_API_URL,
+        isConfigured: true,
+        configError: null,
+      };
+    }
+    return {
+      baseUrl: '',
+      isConfigured: false,
+      configError: MISSING_PROD_API_ERROR,
+    };
+  }
+
   return {
-    baseUrl: '',
-    isConfigured: false,
-    configError: MISSING_PROD_API_ERROR,
+    baseUrl: DEFAULT_PRODUCTION_API_URL,
+    isConfigured: true,
+    configError: null,
   };
 };
 
@@ -87,8 +129,12 @@ export interface UserProfile {
   fullName: string;
   username: string;
   email: string;
+  age?: number | null;
+  gender?: UserGender | string | null;
+  profileComplete?: boolean;
   bio?: string;
   avatarUrl?: string;
+  role?: 'admin' | 'user';
   privacySettings?: {
     discoveryEnabled: boolean;
     showInLeaderboards: boolean;
@@ -141,6 +187,8 @@ export interface LeaderboardRunner {
   userId: string;
   name: string;
   username: string;
+  avatarUrl?: string;
+  gender?: UserGender | string | null;
   totalDistanceKm: number;
   runsCount: number;
 }
@@ -152,12 +200,20 @@ export interface TerritoryRecord {
   ownerName: string;
   ownerUsername: string;
   ownerAvatarUrl?: string;
+  ownerGender?: UserGender | string | null;
   ownerRank?: string;
   ownerDistanceKm?: number;
   ownerRunsCount?: number;
   lastQualifyingRunAt?: string | null;
   center: { latitude: number; longitude: number };
   boundary: { latitude: number; longitude: number }[];
+  polygons?: { latitude: number; longitude: number }[][];
+  geometry?: {
+    type: 'MultiPolygon' | 'Polygon';
+    coordinates: any;
+  };
+  areaKm2?: number | null;
+  polygonsCount?: number;
   score: number | null;
   defenseCount: number | null;
   capturedAt: string | null;
@@ -174,6 +230,7 @@ export interface TerritoryRecord {
 export interface MyTerritoriesSummary {
   count: number | null;
   dominanceScore: number | null;
+  totalAreaKm2?: number | null;
   atRiskCount: number | null;
   data: TerritoryRecord[];
 }
@@ -184,7 +241,10 @@ export interface TerritoryLeaderboardRunner {
   name: string;
   username: string;
   avatarUrl?: string;
+  gender?: UserGender | string | null;
   territoriesCount: number;
+  zonesCount?: number;
+  areaKm2?: number | null;
   dominanceScore: number;
   totalDefenses: number;
 }
@@ -194,6 +254,7 @@ export interface RegisteredPlayerRecord {
   name: string;
   username: string;
   avatarUrl?: string;
+  gender?: UserGender | string | null;
   isVerified: boolean;
   isCurrentUser: boolean;
   totalDistanceKm: number;
@@ -330,6 +391,8 @@ export const authApi = {
     username: string;
     email: string;
     password: string;
+    age: number;
+    gender: UserGender;
     verificationToken?: string;
   }): Promise<ApiResponse> {
     try {
@@ -384,6 +447,8 @@ export const authApi = {
     token: string,
     data: {
       fullName?: string;
+      age?: number;
+      gender?: UserGender;
       bio?: string;
       avatarUrl?: string;
       discoveryEnabled?: boolean;
@@ -519,6 +584,7 @@ export const activitiesApi = {
       calories?: number;
       avgPace?: string;
       routeCoordinates?: { latitude: number; longitude: number }[];
+      source?: 'gps' | 'manual';
     }
   ): Promise<ApiResponse> {
     try {
@@ -531,6 +597,24 @@ export const activitiesApi = {
         body: JSON.stringify(data),
       });
       return await handleResponse(res);
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  /**
+   * Delete one saved activity owned by the authenticated runner
+   */
+  async deleteActivity(token: string, id: string): Promise<ApiResponse<{ deletedId?: string }>> {
+    try {
+      const res = await apiFetch(`/api/activities/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      return await handleResponse<{ deletedId?: string }>(res);
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -554,6 +638,50 @@ export const leaderboardApi = {
   },
 };
 
+function sanitizePointList(rawList: any): { latitude: number; longitude: number }[] {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .filter(
+      (p: any) =>
+        p &&
+        typeof p.latitude === 'number' &&
+        typeof p.longitude === 'number' &&
+        Number.isFinite(p.latitude) &&
+        Number.isFinite(p.longitude)
+    )
+    .map((p: any) => ({ latitude: Number(p.latitude), longitude: Number(p.longitude) }));
+}
+
+function extractPolygonsFromGeoJson(geometry: any): { latitude: number; longitude: number }[][] {
+  if (!geometry || typeof geometry !== 'object' || !Array.isArray(geometry.coordinates)) {
+    return [];
+  }
+  const toRing = (coords: any) =>
+    Array.isArray(coords)
+      ? coords
+          .filter(
+            (pt: any) =>
+              Array.isArray(pt) &&
+              typeof pt[1] === 'number' &&
+              typeof pt[0] === 'number' &&
+              Number.isFinite(pt[1]) &&
+              Number.isFinite(pt[0])
+          )
+          .map((pt: any) => ({ latitude: Number(pt[1]), longitude: Number(pt[0]) }))
+      : [];
+
+  if (geometry.type === 'MultiPolygon') {
+    return geometry.coordinates
+      .map((poly: any) => (Array.isArray(poly) && Array.isArray(poly[0]) ? toRing(poly[0]) : []))
+      .filter((r: any[]) => r.length >= 3);
+  }
+  if (geometry.type === 'Polygon' && Array.isArray(geometry.coordinates[0])) {
+    const r = toRing(geometry.coordinates[0]);
+    return r.length >= 3 ? [r] : [];
+  }
+  return [];
+}
+
 function sanitizeTerritoryRecord(raw: any): TerritoryRecord | null {
   if (!raw || typeof raw !== 'object') return null;
 
@@ -565,18 +693,23 @@ function sanitizeTerritoryRecord(raw: any): TerritoryRecord | null {
     Number.isFinite(rawCenter.latitude) &&
     Number.isFinite(rawCenter.longitude);
 
-  let boundary: { latitude: number; longitude: number }[] = [];
-  if (Array.isArray(raw.boundary)) {
-    boundary = raw.boundary
-      .filter(
-        (p: any) =>
-          p &&
-          typeof p.latitude === 'number' &&
-          typeof p.longitude === 'number' &&
-          Number.isFinite(p.latitude) &&
-          Number.isFinite(p.longitude)
-      )
-      .map((p: any) => ({ latitude: Number(p.latitude), longitude: Number(p.longitude) }));
+  let polygons: { latitude: number; longitude: number }[][] = Array.isArray(raw.polygons)
+    ? raw.polygons.map(sanitizePointList).filter((r: any[]) => r.length >= 3)
+    : [];
+
+  if (polygons.length === 0 && raw.geometry) {
+    polygons = extractPolygonsFromGeoJson(raw.geometry);
+  }
+
+  let boundary = sanitizePointList(raw.boundary);
+  if (boundary.length < 3 && raw.boundary?.type === 'Polygon') {
+    boundary = extractPolygonsFromGeoJson(raw.boundary)[0] || [];
+  }
+  if (boundary.length === 0 && polygons.length > 0) {
+    boundary = polygons[0];
+  }
+  if (polygons.length === 0 && boundary.length >= 3) {
+    polygons = [boundary];
   }
 
   if (!validCenter && boundary.length === 0) {
@@ -597,6 +730,7 @@ function sanitizeTerritoryRecord(raw: any): TerritoryRecord | null {
     ownerName: typeof raw.ownerName === 'string' ? raw.ownerName : '',
     ownerUsername: typeof raw.ownerUsername === 'string' ? raw.ownerUsername : '',
     ownerAvatarUrl: typeof raw.ownerAvatarUrl === 'string' ? raw.ownerAvatarUrl : undefined,
+    ownerGender: typeof raw.ownerGender === 'string' ? raw.ownerGender : undefined,
     ownerRank:
       typeof raw.ownerRank === 'string' && raw.ownerRank.trim()
         ? raw.ownerRank.trim()
@@ -614,6 +748,16 @@ function sanitizeTerritoryRecord(raw: any): TerritoryRecord | null {
     lastQualifyingRunAt: typeof raw.lastQualifyingRunAt === 'string' ? raw.lastQualifyingRunAt : null,
     center,
     boundary,
+    polygons,
+    geometry:
+      raw.geometry && (raw.geometry.type === 'MultiPolygon' || raw.geometry.type === 'Polygon')
+        ? raw.geometry
+        : undefined,
+    areaKm2: typeof raw.areaKm2 === 'number' && Number.isFinite(raw.areaKm2) ? raw.areaKm2 : null,
+    polygonsCount:
+      typeof raw.polygonsCount === 'number' && Number.isFinite(raw.polygonsCount)
+        ? raw.polygonsCount
+        : polygons.length,
     score: typeof raw.score === 'number' && Number.isFinite(raw.score) ? raw.score : null,
     defenseCount:
       typeof raw.defenseCount === 'number' && Number.isFinite(raw.defenseCount)
@@ -691,6 +835,10 @@ export const territoryApi = {
         dominanceScore:
           typeof json?.dominanceScore === 'number' && Number.isFinite(json.dominanceScore)
             ? json.dominanceScore
+            : null,
+        totalAreaKm2:
+          typeof json?.totalAreaKm2 === 'number' && Number.isFinite(json.totalAreaKm2)
+            ? json.totalAreaKm2
             : null,
         atRiskCount:
           typeof json?.atRiskCount === 'number' && Number.isFinite(json.atRiskCount)
@@ -792,23 +940,117 @@ export const runnersApi = {
   },
 };
 
+export type EventCategory =
+  | 'Running Challenge'
+  | 'Daily Fitness Challenge'
+  | 'Weekly Running Challenge'
+  | 'Monthly Distance Challenge'
+  | 'Community Run';
+
+export type ChallengeType =
+  | 'DISTANCE_TARGET'
+  | 'DAILY_RUNNING'
+  | 'WEEKLY_CHALLENGE'
+  | 'MONTHLY_CHALLENGE'
+  | 'COMMUNITY_TARGET';
+
+export type EventLifecycleMode = 'draft' | 'published' | 'cancelled';
+
+export interface EventParticipationSummary {
+  id: string;
+  joinedAt: string;
+  totalDistanceKm: number;
+  qualifyingDays: string[];
+  qualifyingDaysCount: number;
+  qualifyingRunsCount: number;
+  progressPercentage: number;
+  completionStatus: 'joined' | 'in_progress' | 'completed' | 'expired';
+  completedAt?: string | null;
+  rewardAwarded: boolean;
+  pointsEarned: number;
+}
+
 export interface EventRecord {
   _id: string;
+  id?: string;
   title: string;
-  type?: string;
   description: string;
-  subtitle?: string;
-  badgeText?: string;
+  bannerUrl?: string;
+  category?: EventCategory | string;
+  challengeType?: ChallengeType | string;
+  targetDistanceKm?: number;
+  minActivityDistanceKm?: number;
+  targetDays?: number;
+  rewardPoints?: number;
   rewardText?: string;
-  location?: string;
+  qualifyingCondition?: string;
   startDate: string;
   endDate: string;
+  registrationStartDate?: string;
+  registrationEndDate?: string;
+  maxParticipants?: number | null;
+  visibility?: 'public' | 'private';
+  lifecycleMode?: EventLifecycleMode;
+  status: 'draft' | 'upcoming' | 'live' | 'completed' | 'cancelled' | 'active';
+  registrationOpen?: boolean;
+  registrationClosedReason?: string | null;
+  participantCount?: number;
+  completedCount?: number;
+  communityTotalDistanceKm?: number;
+  resultsFinalizedAt?: string | null;
+  bannerAccent?: string;
+  isJoined?: boolean;
+  myParticipation?: EventParticipationSummary | null;
+  winner?: {
+    userId: string;
+    fullName: string;
+    username: string;
+    totalDistanceKm: number;
+    completionStatus: string;
+    completedAt?: string | null;
+  } | null;
+  myPosition?: number | null;
+  // Legacy compat fields
+  type?: string;
+  subtitle?: string;
+  badgeText?: string;
+  location?: string;
   revealDate?: string;
-  status: 'active' | 'upcoming' | 'completed';
   targetKm?: number;
   targetDistanceMeters?: number;
   registeredUserIds?: string[];
-  bannerAccent?: string;
+}
+
+export interface EventLeaderboardRow {
+  rank: number;
+  userId: string;
+  fullName: string;
+  username: string;
+  avatarUrl?: string;
+  totalDistanceKm: number;
+  qualifyingRunsCount: number;
+  qualifyingDaysCount: number;
+  progressPercentage: number;
+  completionStatus: 'joined' | 'in_progress' | 'completed' | 'expired';
+  completedAt?: string | null;
+  rewardAwarded: boolean;
+  pointsEarned: number;
+  isCurrentUser: boolean;
+}
+
+export interface EventLeaderboardResponse {
+  event: {
+    id: string;
+    title: string;
+    status: string;
+    challengeType: string;
+    targetDistanceKm: number;
+    targetDays: number;
+    rewardPoints: number;
+  };
+  participantCount: number;
+  myStanding: EventLeaderboardRow | null;
+  leaderboard: EventLeaderboardRow[];
 }
 
 export interface EventStandingResponse {
@@ -822,15 +1064,114 @@ export interface EventStandingResponse {
 
 export const eventsApi = {
   /**
-   * Fetch all active & upcoming community events
+   * Fetch all published community events (live, upcoming, completed)
    */
-  async getEvents(): Promise<EventRecord[]> {
+  async getEvents(token?: string | null, tab?: string): Promise<EventRecord[]> {
     try {
-      const res = await apiFetch('/api/events', {
-        headers: { 'Content-Type': 'application/json' },
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const query = tab ? `?tab=${encodeURIComponent(tab)}` : '';
+      const res = await apiFetch(`/api/events${query}`, { headers });
+      const json = await handleResponse<EventRecord[]>(res);
+      return json.data || [];
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  /**
+   * Fetch events joined by the authenticated runner
+   */
+  async getMyEvents(token: string): Promise<EventRecord[]> {
+    try {
+      const res = await apiFetch('/api/events/my', {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
       const json = await handleResponse<EventRecord[]>(res);
       return json.data || [];
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  /**
+   * Fetch completed events with winners and user placement
+   */
+  async getCompletedEvents(token?: string | null): Promise<EventRecord[]> {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await apiFetch('/api/events/completed', { headers });
+      const json = await handleResponse<EventRecord[]>(res);
+      return json.data || [];
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  /**
+   * Fetch single event details
+   */
+  async getEventDetail(eventId: string, token?: string | null): Promise<EventRecord> {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await apiFetch(`/api/events/${eventId}`, { headers });
+      const json = await handleResponse(res);
+      return (json as any).event;
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  /**
+   * Fetch live event leaderboard
+   */
+  async getEventLeaderboard(eventId: string, token?: string | null): Promise<EventLeaderboardResponse> {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await apiFetch(`/api/events/${eventId}/leaderboard`, { headers });
+      const json = await handleResponse(res);
+      return json as any;
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  /**
+   * Join an event/challenge
+   */
+  async joinEvent(token: string, eventId: string): Promise<any> {
+    try {
+      const res = await apiFetch(`/api/events/${eventId}/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      return await handleResponse(res);
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  /**
+   * Leave an event before completion
+   */
+  async leaveEvent(token: string, eventId: string): Promise<any> {
+    try {
+      const res = await apiFetch(`/api/events/${eventId}/leave`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      return await handleResponse(res);
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -847,24 +1188,389 @@ export const eventsApi = {
       }
       const res = await apiFetch('/api/events/surprise-gifts-standing', { headers });
       const json = await handleResponse<EventStandingResponse>(res);
-      return (
-        json as any
-      );
+      return json as any;
     } catch (err: any) {
       throw formatNetworkError(err);
     }
   },
 
   /**
-   * Register runner for upcoming event
+   * Register runner for upcoming event (compat alias)
    */
   async registerForEvent(token: string, eventId: string): Promise<any> {
+    return eventsApi.joinEvent(token, eventId);
+  },
+};
+
+export interface PointsSummary {
+  balance: number;
+  totalEarned: number;
+  totalAdjusted: number;
+}
+
+export interface PointsTransactionRecord {
+  id: string;
+  points: number;
+  balanceAfter: number;
+  transactionType: 'CHALLENGE_REWARD' | 'ADMIN_ADJUSTMENT';
+  description: string;
+  adjustmentReason?: string | null;
+  event?: { id: string; title: string; category?: string | null } | null;
+  adjustedBy?: { id: string; fullName: string; username: string } | null;
+  createdAt: string;
+}
+
+export interface PointsHistoryResponse extends PointsSummary {
+  transactions: PointsTransactionRecord[];
+}
+
+export const pointsApi = {
+  async getBalance(token: string): Promise<PointsSummary> {
     try {
-      const res = await apiFetch(`/api/events/${eventId}/register`, {
+      const res = await apiFetch('/api/points', {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return {
+        balance: json.balance ?? 0,
+        totalEarned: json.totalEarned ?? 0,
+        totalAdjusted: json.totalAdjusted ?? 0,
+      };
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async getHistory(token: string, limit = 100): Promise<PointsHistoryResponse> {
+    try {
+      const res = await apiFetch(`/api/points/history?limit=${limit}`, {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return {
+        balance: json.balance ?? 0,
+        totalEarned: json.totalEarned ?? 0,
+        totalAdjusted: json.totalAdjusted ?? 0,
+        transactions: json.transactions || [],
+      };
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+};
+
+export interface StreakSnapshotData {
+  currentStreak: number;
+  longestStreak: number;
+  lastQualifyingRunDate: string | null;
+  qualifyingRunDates: string[];
+  ranToday: boolean;
+  todayKey: string;
+  minDistanceKm: number;
+  timezone: string;
+}
+
+export const streakApi = {
+  async getStreak(token: string): Promise<StreakSnapshotData> {
+    try {
+      const res = await apiFetch('/api/streak', {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return json.streak;
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+};
+
+export interface NotificationRecord {
+  id: string;
+  type: string;
+  title: string;
+  message: string;
+  isRead: boolean;
+  eventId?: string | null;
+  eventTitle?: string | null;
+  createdAt: string;
+}
+
+export interface NotificationsResponse {
+  unreadCount: number;
+  notifications: NotificationRecord[];
+}
+
+export const notificationsApi = {
+  async getNotifications(token: string): Promise<NotificationsResponse> {
+    try {
+      const res = await apiFetch('/api/notifications', {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return {
+        unreadCount: json.unreadCount ?? 0,
+        notifications: json.notifications || [],
+      };
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async markRead(token: string, notificationId: string): Promise<{ unreadCount: number }> {
+    try {
+      const res = await apiFetch(`/api/notifications/${notificationId}/read`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
-      return await handleResponse(res);
+      const json: any = await handleResponse(res);
+      return { unreadCount: json.unreadCount ?? 0 };
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async markAllRead(token: string): Promise<{ unreadCount: number }> {
+    try {
+      const res = await apiFetch('/api/notifications/read-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return { unreadCount: json.unreadCount ?? 0 };
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+};
+
+export interface AdminOverviewStats {
+  totalEvents: number;
+  draft: number;
+  upcoming: number;
+  live: number;
+  completed: number;
+  cancelled: number;
+  totalUsers: number;
+  totalActivities: number;
+  totalRegistrations: number;
+  totalCompletedChallenges: number;
+  totalPointsDistributed: number;
+}
+
+export interface AdminParticipantRecord {
+  id: string;
+  userId: string;
+  fullName: string;
+  username: string;
+  email: string;
+  joinedAt: string;
+  totalDistanceKm: number;
+  qualifyingRunsCount: number;
+  qualifyingDaysCount: number;
+  progressPercentage: number;
+  completionStatus: string;
+  completedAt?: string | null;
+  rewardAwarded: boolean;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  fullName: string;
+  username: string;
+  email: string;
+  role: 'admin' | 'user';
+  pointsBalance: number;
+  totalEarned: number;
+  currentStreak: number;
+  longestStreak: number;
+}
+
+export interface AdminCreateEventPayload {
+  title: string;
+  description: string;
+  bannerUrl?: string;
+  category: EventCategory;
+  challengeType: ChallengeType;
+  targetDistanceKm: number;
+  minActivityDistanceKm?: number;
+  targetDays?: number;
+  rewardPoints: number;
+  startDate: string;
+  endDate: string;
+  registrationStartDate?: string;
+  registrationEndDate?: string;
+  maxParticipants?: number | null;
+  visibility?: 'public' | 'private';
+  lifecycleMode?: EventLifecycleMode;
+}
+
+export const adminApi = {
+  async getOverview(token: string): Promise<AdminOverviewStats> {
+    try {
+      const res = await apiFetch('/api/admin/overview', {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return json.overview;
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async getEvents(token: string, status?: string): Promise<EventRecord[]> {
+    try {
+      const query = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+      const res = await apiFetch(`/api/admin/events${query}`, {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return json.events || [];
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async createEvent(token: string, payload: AdminCreateEventPayload): Promise<EventRecord> {
+    try {
+      const res = await apiFetch('/api/admin/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+      const json: any = await handleResponse(res);
+      return json.event;
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async updateEvent(token: string, eventId: string, payload: Partial<AdminCreateEventPayload>): Promise<EventRecord> {
+    try {
+      const res = await apiFetch(`/api/admin/events/${eventId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+      const json: any = await handleResponse(res);
+      return json.event;
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async publishEvent(token: string, eventId: string): Promise<EventRecord> {
+    try {
+      const res = await apiFetch(`/api/admin/events/${eventId}/publish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return json.event;
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async startEvent(token: string, eventId: string): Promise<EventRecord> {
+    try {
+      const res = await apiFetch(`/api/admin/events/${eventId}/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return json.event;
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async endEvent(token: string, eventId: string): Promise<EventRecord> {
+    try {
+      const res = await apiFetch(`/api/admin/events/${eventId}/end`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return json.event;
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async cancelEvent(token: string, eventId: string): Promise<EventRecord> {
+    try {
+      const res = await apiFetch(`/api/admin/events/${eventId}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return json.event;
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async deleteEvent(token: string, eventId: string): Promise<void> {
+    try {
+      const res = await apiFetch(`/api/admin/events/${eventId}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      await handleResponse(res);
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async getParticipants(token: string, eventId: string): Promise<{ participants: AdminParticipantRecord[] }> {
+    try {
+      const res = await apiFetch(`/api/admin/events/${eventId}/participants`, {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return { participants: json.participants || [] };
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async getUsers(token: string, query?: string): Promise<AdminUserSummary[]> {
+    try {
+      const qs = query ? `?q=${encodeURIComponent(query)}` : '';
+      const res = await apiFetch(`/api/admin/users${qs}`, {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return json.users || [];
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async getPointsLedger(token: string, limit = 100): Promise<any[]> {
+    try {
+      const res = await apiFetch(`/api/admin/points/ledger?limit=${limit}`, {
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      const json: any = await handleResponse(res);
+      return json.transactions || [];
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  async adjustPoints(
+    token: string,
+    payload: { userId: string; points: number; reason: string }
+  ): Promise<{ balance: number }> {
+    try {
+      const res = await apiFetch('/api/admin/points/adjust', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+      const json: any = await handleResponse(res);
+      return { balance: json.balance ?? 0 };
     } catch (err: any) {
       throw formatNetworkError(err);
     }

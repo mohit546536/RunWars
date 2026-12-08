@@ -7,274 +7,367 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   RefreshControl,
-  useWindowDimensions,
   Alert,
+  Image,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { colors, shadows } from '../../theme/colors';
-import { useAuth } from '../../context/AuthContext';
-import { eventsApi, EventRecord, EventStandingResponse } from '../../services/api';
+import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import { CompositeScreenProps, useFocusEffect } from '@react-navigation/native';
+import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { MainTabParamList, RootStackParamList } from '../../types/navigation';
+import { colors, spacing } from '../../theme/colors';
+import { Header } from '../../components/Header';
 import { GlowingCard } from '../../components/GlowingCard';
+import { TopGamificationBar } from '../../components/TopGamificationBar';
+import { useAuth } from '../../context/AuthContext';
+import { useRunning } from '../../context/RunningContext';
+import { useGamificationSummary } from '../../hooks/useGamificationSummary';
+import { eventsApi, EventRecord } from '../../services/api';
+import {
+  formatShortDate,
+  formatTimeRemaining,
+  getChallengeTypeLabel,
+  getParticipantStatusMeta,
+} from '../../utils/eventFormat';
 
-export const EventsScreen: React.FC = () => {
-  const { user, token } = useAuth();
+type Props = CompositeScreenProps<
+  BottomTabScreenProps<MainTabParamList, 'EventsTab'>,
+  NativeStackScreenProps<RootStackParamList>
+>;
+
+type EventTabKey = 'live' | 'upcoming' | 'my' | 'completed';
+
+export const EventsScreen: React.FC<Props> = ({ navigation }) => {
+  const { token } = useAuth();
+  const { finishTrigger } = useRunning();
   const { width: windowWidth } = useWindowDimensions();
   const isDesktop = windowWidth >= 768;
 
+  const {
+    streak,
+    points,
+    unreadNotifications,
+    refresh: refreshGamification,
+  } = useGamificationSummary(token, finishTrigger);
+
+  const [activeTab, setActiveTab] = useState<EventTabKey>('live');
   const [events, setEvents] = useState<EventRecord[]>([]);
-  const [standing, setStanding] = useState<EventStandingResponse | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [error, setError] = useState('');
-  const [registeringId, setRegisteringId] = useState<string | null>(null);
+  const [myEvents, setMyEvents] = useState<EventRecord[]>([]);
+  const [completedEvents, setCompletedEvents] = useState<EventRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [joiningId, setJoiningId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const loadEventData = useCallback(async () => {
-    setError('');
+  const fetchAll = useCallback(async () => {
     try {
-      const eventsData = await eventsApi.getEvents();
-      const validEvents = Array.isArray(eventsData) ? eventsData : [];
-      setEvents(validEvents);
-
-      const hasSurpriseEvent = validEvents.some((e) => e.type === 'surprise_gifts');
-      if (hasSurpriseEvent) {
-        const standingData = await eventsApi
-          .getSurpriseGiftsStanding(token || undefined)
-          .catch(() => null);
-        setStanding(standingData);
-      } else {
-        setStanding(null);
+      setErrorMsg(null);
+      const calls: Promise<any>[] = [
+        eventsApi.getEvents(token),
+        eventsApi.getCompletedEvents(token),
+        refreshGamification(),
+      ];
+      if (token) {
+        calls.push(eventsApi.getMyEvents(token));
       }
-    } catch (err: any) {
-      console.warn('[EventsScreen] Failed to load event data:', err);
-      setError(err?.message || 'Unable to load events. Please check your connection.');
+
+      const [allRes, completedRes, _gamRes, myRes] = await Promise.allSettled(calls);
+
+      if (allRes.status === 'fulfilled') {
+        setEvents(allRes.value);
+      } else {
+        setErrorMsg(allRes.reason?.message || 'Unable to load events.');
+      }
+
+      if (completedRes.status === 'fulfilled') {
+        setCompletedEvents(completedRes.value);
+      }
+
+      if (myRes && myRes.status === 'fulfilled') {
+        setMyEvents(myRes.value);
+      } else if (!token) {
+        setMyEvents([]);
+      }
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      setLoading(false);
+      setRefreshing(false);
     }
-  }, [token]);
+  }, [token, refreshGamification]);
 
   useEffect(() => {
-    setIsLoading(true);
-    loadEventData();
-  }, [loadEventData]);
+    fetchAll();
+  }, [fetchAll]);
+
+  useFocusEffect(
+    useCallback(() => {
+      fetchAll();
+    }, [fetchAll])
+  );
+
+  useEffect(() => {
+    if (finishTrigger > 0) {
+      fetchAll();
+    }
+  }, [finishTrigger, fetchAll]);
 
   const onRefresh = () => {
-    setIsRefreshing(true);
-    loadEventData();
+    setRefreshing(true);
+    fetchAll();
   };
 
-  const handleRetry = () => {
-    setIsLoading(true);
-    loadEventData();
-  };
-
-  const handleRegister = async (eventId: string) => {
+  const handleJoin = async (event: EventRecord) => {
     if (!token) {
-      Alert.alert('Sign In Required', 'Please sign in to register for official RunWars events.');
+      Alert.alert('Sign In Required', 'Please log in to join challenges.');
       return;
     }
-    setRegisteringId(eventId);
+    setJoiningId(event._id);
     try {
-      const res = await eventsApi.registerForEvent(token, eventId);
-      Alert.alert('Registration Confirmed!', res.message || 'You are registered for this event.');
-      loadEventData();
+      const res = await eventsApi.joinEvent(token, event._id);
+      Alert.alert('Challenge Joined', res?.message || `Registered for ${event.title}!`);
+      await fetchAll();
     } catch (err: any) {
-      Alert.alert('Registration Error', err?.message || 'Could not register for event.');
+      Alert.alert('Unable to Join', err?.message || 'Could not join event right now.');
     } finally {
-      setRegisteringId(null);
+      setJoiningId(null);
     }
   };
 
-  const formatDateBadge = (isoDate?: string) => {
-    if (!isoDate) return { day: '--', month: 'TBD' };
-    const parsed = new Date(isoDate);
-    if (isNaN(parsed.getTime())) return { day: '--', month: 'TBD' };
-    return {
-      day: String(parsed.getDate()),
-      month: parsed.toLocaleString('en-US', { month: 'short' }).toUpperCase(),
-    };
-  };
+  const liveList = events.filter((e) => e.status === 'live' || e.status === 'active');
+  const upcomingList = events.filter((e) => e.status === 'upcoming');
 
-  const formatGenuineCountdown = (targetIso?: string): string | null => {
-    if (!targetIso) return null;
-    const targetMs = new Date(targetIso).getTime();
-    if (isNaN(targetMs)) return null;
-    const diffMs = targetMs - Date.now();
-    if (diffMs <= 0) return null;
-    const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-    const hours = Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-    if (days >= 1) return `${days}d ${hours}h left`;
-    const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-    return `${hours}h ${mins}m left`;
-  };
+  const currentList =
+    activeTab === 'live'
+      ? liveList
+      : activeTab === 'upcoming'
+        ? upcomingList
+        : activeTab === 'my'
+          ? myEvents
+          : completedEvents;
 
-  const currentUserId = user?.id || (user?._id as string | undefined);
-
-  const renderSurpriseGiftsEvent = (event: EventRecord) => {
-    const topRunners = standing?.topThree || [];
-    const standingText = standing?.userStanding?.gapText;
-    const countdownText = formatGenuineCountdown(event.revealDate || event.endDate);
+  const renderEventCard = (item: EventRecord) => {
+    const isLive = item.status === 'live' || item.status === 'active';
+    const isUpcoming = item.status === 'upcoming';
+    const isCompletedEvent = item.status === 'completed';
+    const isCancelled = item.status === 'cancelled';
+    const joined = Boolean(item.isJoined || item.myParticipation);
+    const part = item.myParticipation;
+    const partMeta = getParticipantStatusMeta(part?.completionStatus);
+    const countdownText = isCancelled
+      ? 'Cancelled'
+      : isLive
+        ? formatTimeRemaining(item.endDate, 'Ends in')
+        : isUpcoming
+          ? formatTimeRemaining(item.startDate, 'Starts in')
+          : `Ended ${formatShortDate(item.endDate)}`;
 
     return (
-      <GlowingCard key={event._id} glow="gold" style={styles.surpriseCard}>
-        {/* Featured Circular Mystery Gift Emblem (matches reference panel) */}
-        <View style={styles.giftOuterRing}>
-          <View style={styles.giftInnerCircle}>
-            <Ionicons name="gift" size={54} color={colors.pink} />
-            <View style={styles.giftRibbonH} />
-            <View style={styles.giftRibbonV} />
-          </View>
-          <View style={styles.questionBadge}>
-            <Text style={styles.questionText}>?</Text>
-          </View>
-        </View>
-
-        <Text style={styles.giftTitle}>{event.title}</Text>
-        {(event.subtitle || event.description) ? (
-          <Text style={styles.giftSubtitle}>{event.subtitle || event.description}</Text>
+      <GlowingCard
+        key={item._id}
+        glow={isLive ? 'cyan' : isUpcoming ? 'blue' : 'none'}
+        style={styles.card}
+      >
+        {item.bannerUrl ? (
+          <Image
+            source={{ uri: item.bannerUrl }}
+            style={styles.bannerImage}
+            resizeMode="cover"
+          />
         ) : null}
 
-        {event.rewardText ? (
-          <View style={styles.rewardTag}>
-            <Ionicons name="sparkles" size={12} color={colors.gold} />
-            <Text style={styles.rewardTagText}>{event.rewardText}</Text>
-          </View>
-        ) : null}
-
-        {(event.badgeText || countdownText) ? (
-          <View style={styles.revealPill}>
-            <Ionicons name="time-outline" size={13} color={colors.neonCyan} />
-            <Text style={styles.revealPillText}>
-              {event.badgeText || countdownText}
+        {/* Badges Row */}
+        <View style={styles.badgeRow}>
+          <View
+            style={[
+              styles.statusBadge,
+              isLive
+                ? styles.badgeLive
+                : isUpcoming
+                  ? styles.badgeUpcoming
+                  : isCancelled
+                    ? styles.badgeCancelled
+                    : styles.badgeCompleted,
+            ]}
+          >
+            {isLive && <View style={styles.livePulseDot} />}
+            <Text
+              style={[
+                styles.statusBadgeText,
+                isLive
+                  ? { color: '#22C55E' }
+                  : isUpcoming
+                    ? { color: colors.electricBlue }
+                    : isCancelled
+                      ? { color: colors.pink }
+                      : { color: colors.textSecondary },
+              ]}
+            >
+              {isLive
+                ? 'LIVE'
+                : isUpcoming
+                  ? 'UPCOMING'
+                  : isCancelled
+                    ? 'CANCELLED'
+                    : 'COMPLETED'}
             </Text>
           </View>
-        ) : null}
 
-        {/* Rewards Podium Circles (#2 Silver Left, #1 Gold Center, #3 Bronze Right) */}
-        {topRunners.length > 0 ? (
-          <View style={styles.podiumRow}>
-            {topRunners.map((runner) => (
-              <View
-                key={`${event._id}-rank-${runner.rank}`}
-                style={[styles.podiumItem, runner.rank === 1 && styles.podiumItemCenter]}
-              >
-                <View
-                  style={[
-                    styles.avatarCircle,
-                    runner.rank === 1
-                      ? styles.avatarRank1
-                      : runner.rank === 2
-                        ? styles.avatarRank2
-                        : styles.avatarRank3,
-                  ]}
-                >
-                  <Text style={styles.avatarRankText}>{runner.label}</Text>
-                </View>
-                <Text
-                  style={[styles.runnerNameText, runner.rank === 1 && styles.runnerNameTextGold]}
-                  numberOfLines={1}
-                >
-                  {runner.name}
-                </Text>
-              </View>
-            ))}
-          </View>
-        ) : null}
-
-        {standingText ? <Text style={styles.standingText}>{standingText}</Text> : null}
-      </GlowingCard>
-    );
-  };
-
-  const renderStandardEvent = (event: EventRecord) => {
-    const badge = formatDateBadge(event.startDate);
-    const countdown = formatGenuineCountdown(event.endDate || event.startDate);
-    const isUserRegistered = Boolean(
-      currentUserId && event.registeredUserIds?.some((id) => String(id) === String(currentUserId))
-    );
-
-    return (
-      <GlowingCard key={event._id} glow="cyan" style={styles.eventCard}>
-        {/* Circular Sunset Illustration Frame with White Date Badge (matches Reference Panel 3) */}
-        <View style={styles.scenicOuterWrap}>
-          <View style={styles.dateBadge}>
-            <Text style={styles.dateDayText}>{badge.day}</Text>
-            <Text style={styles.dateMonthText}>{badge.month}</Text>
+          <View style={styles.categoryChip}>
+            <Text style={styles.categoryChipText} numberOfLines={1}>
+              {item.category || 'Running Challenge'}
+            </Text>
           </View>
 
-          <View style={styles.graphicCircle}>
-            <View style={styles.sunCircle} />
-            <View style={styles.mountainBack} />
-            <View style={styles.mountainFront} />
-            <View style={styles.groundTrack} />
-            <View style={styles.runnerGraphic}>
-              <Ionicons name="walk" size={62} color="#070B1B" />
+          {joined && (
+            <View style={[styles.participantChip, { backgroundColor: partMeta.bg }]}>
+              <Text style={[styles.participantChipText, { color: partMeta.color }]}>
+                {partMeta.label}
+              </Text>
             </View>
-            <View style={styles.speedLine1} />
-            <View style={styles.speedLine2} />
+          )}
+        </View>
+
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => navigation.navigate('EventDetail', { eventId: item._id })}
+        >
+          <Text style={styles.eventTitle}>{item.title}</Text>
+          <Text style={styles.eventDesc} numberOfLines={2}>
+            {item.description}
+          </Text>
+        </TouchableOpacity>
+
+        {/* Key Challenge Metrics */}
+        <View style={styles.metricsGrid}>
+          <View style={styles.metricPill}>
+            <Ionicons name="flag-outline" size={13} color={colors.neonCyan} />
+            <Text style={styles.metricText}>
+              {item.challengeType === 'DAILY_RUNNING'
+                ? `${item.targetDays || 1} Days (${item.minActivityDistanceKm || 0.5} km/day)`
+                : `${item.targetDistanceKm || 5} km Goal`}
+            </Text>
+          </View>
+
+          <View style={styles.metricPillGold}>
+            <Text style={styles.starIcon}>⭐</Text>
+            <Text style={styles.metricTextGold}>+{item.rewardPoints ?? 100} Points</Text>
           </View>
         </View>
 
-        {/* Event Metadata & Action */}
-        <View style={styles.eventMetaCol}>
-          <View style={styles.metaPillsRow}>
-            {event.startDate ? (
-              <View style={styles.metaChip}>
-                <Ionicons name="calendar-outline" size={12} color={colors.neonCyan} />
-                <Text style={styles.metaChipText}>
-                  {new Date(event.startDate).toLocaleDateString(undefined, {
-                    month: 'short',
-                    day: 'numeric',
-                  })}
-                </Text>
-              </View>
-            ) : null}
-
-            {countdown ? (
-              <View style={styles.metaChip}>
-                <Ionicons name="hourglass-outline" size={12} color={colors.purple} />
-                <Text style={[styles.metaChipText, { color: '#D8B4FE' }]}>{countdown}</Text>
-              </View>
-            ) : null}
-
-            {event.rewardText ? (
-              <View style={[styles.metaChip, { borderColor: 'rgba(255, 212, 71, 0.45)' }]}>
-                <Ionicons name="trophy-outline" size={12} color={colors.gold} />
-                <Text style={[styles.metaChipText, { color: colors.gold }]} numberOfLines={1}>
-                  {event.rewardText}
-                </Text>
-              </View>
-            ) : null}
+        <View style={styles.metaFooterRow}>
+          <View style={styles.metaItem}>
+            <Ionicons name="time-outline" size={13} color={colors.textSecondary} />
+            <Text style={styles.metaText}>{countdownText}</Text>
           </View>
+          <View style={styles.metaItem}>
+            <Ionicons name="people-outline" size={13} color={colors.textSecondary} />
+            <Text style={styles.metaText}>
+              {item.participantCount ?? 0}
+              {item.maxParticipants ? `/${item.maxParticipants}` : ''} joined
+            </Text>
+          </View>
+          <Text style={styles.typeTag}>{getChallengeTypeLabel(item.challengeType)}</Text>
+        </View>
 
-          <View style={styles.eventInfoRow}>
-            <View style={{ flex: 1, paddingRight: 10 }}>
-              <Text style={styles.eventTitleText}>{event.title}</Text>
-              {(event.subtitle || event.description) ? (
-                <Text style={styles.eventSubtitleText} numberOfLines={2}>
-                  {event.subtitle || event.description}
-                </Text>
-              ) : null}
+        {/* Personal Progress Bar when joined */}
+        {joined && part && (
+          <View style={styles.progressSection}>
+            <View style={styles.progressHeader}>
+              <Text style={styles.progressLabel}>
+                Your Progress: {part.totalDistanceKm.toFixed(2)} km
+                {item.challengeType === 'DAILY_RUNNING'
+                  ? ` · ${part.qualifyingDaysCount}/${item.targetDays || 1} days`
+                  : ` / ${item.targetDistanceKm || 5} km`}
+              </Text>
+              <Text style={styles.progressPct}>{part.progressPercentage}%</Text>
             </View>
+            <View style={styles.progressTrack}>
+              <View
+                style={[
+                  styles.progressFill,
+                  {
+                    width: `${Math.min(100, Math.max(0, part.progressPercentage))}%`,
+                    backgroundColor:
+                      part.completionStatus === 'completed'
+                        ? '#22C55E'
+                        : part.completionStatus === 'expired'
+                          ? colors.pink
+                          : colors.neonCyan,
+                  },
+                ]}
+              />
+            </View>
+          </View>
+        )}
 
+        {/* Completed Results Block */}
+        {isCompletedEvent && (
+          <View style={styles.resultsBox}>
+            <View style={styles.resultRow}>
+              <Ionicons name="trophy" size={14} color={colors.gold} />
+              <Text style={styles.resultText}>
+                {item.winner
+                  ? `Winner: ${item.winner.fullName} (@${item.winner.username}) · ${item.winner.totalDistanceKm.toFixed(2)} km`
+                  : 'No qualifying winner recorded'}
+              </Text>
+            </View>
+            {typeof item.myPosition === 'number' && (
+              <Text style={styles.myResultSub}>
+                Your Rank: #{item.myPosition}
+                {part?.rewardAwarded
+                  ? ` · Earned +${part.pointsEarned} pts (${formatShortDate(part.completedAt)})`
+                  : part?.completionStatus === 'expired'
+                    ? ' · Challenge target not completed'
+                    : ''}
+              </Text>
+            )}
+          </View>
+        )}
+
+        {/* Action Buttons */}
+        <View style={styles.actionRow}>
+          {!joined && item.registrationOpen && !isCompletedEvent && !isCancelled && (
             <TouchableOpacity
-              style={[styles.registerBtn, isUserRegistered && styles.registeredBtn]}
-              onPress={() => handleRegister(event._id)}
-              disabled={isUserRegistered || registeringId === event._id}
-              activeOpacity={0.8}
+              style={styles.primaryActionBtn}
+              onPress={() => handleJoin(item)}
+              disabled={joiningId === item._id}
+              activeOpacity={0.85}
             >
-              {registeringId === event._id ? (
+              {joiningId === item._id ? (
                 <ActivityIndicator size="small" color="#070B1B" />
               ) : (
-                <Text
-                  style={[styles.registerBtnText, isUserRegistered && styles.registeredBtnText]}
-                >
-                  {isUserRegistered ? 'Registered' : 'Register'}
-                </Text>
+                <>
+                  <Ionicons name="flash" size={15} color="#070B1B" />
+                  <Text style={styles.primaryActionText}>Join Event</Text>
+                </>
               )}
             </TouchableOpacity>
-          </View>
+          )}
+
+          <TouchableOpacity
+            style={styles.secondaryActionBtn}
+            onPress={() => navigation.navigate('EventDetail', { eventId: item._id })}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.secondaryActionText}>
+              {joined ? 'View Progress' : 'View Details'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.leaderboardIconBtn}
+            onPress={() =>
+              navigation.navigate('EventLeaderboard', {
+                eventId: item._id,
+                eventTitle: item.title,
+              })
+            }
+            activeOpacity={0.8}
+          >
+            <Ionicons name="podium-outline" size={16} color={colors.neonCyan} />
+            <Text style={styles.leaderboardBtnText}>Leaderboard</Text>
+          </TouchableOpacity>
         </View>
       </GlowingCard>
     );
@@ -282,61 +375,109 @@ export const EventsScreen: React.FC = () => {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-      {/* Top Header */}
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>ALL EVENTS</Text>
-        <Text style={styles.headerSub}>Seasonal Competitions & Rewards</Text>
-      </View>
-
       <ScrollView
-        contentContainerStyle={[styles.scrollContent, isDesktop && styles.scrollContentDesktop]}
-        showsVerticalScrollIndicator={false}
+        contentContainerStyle={[styles.scrollContent, isDesktop && styles.desktopContainer]}
         refreshControl={
           <RefreshControl
-            refreshing={isRefreshing}
+            refreshing={refreshing}
             onRefresh={onRefresh}
             tintColor={colors.neonCyan}
             colors={[colors.neonCyan]}
           />
         }
+        showsVerticalScrollIndicator={false}
       >
-        {isLoading ? (
-          <View style={styles.loadingWrap}>
+        <Header
+          title="Live Events & Challenges"
+          subtitle="Compete with GPS runs, track progress, and earn points"
+        />
+
+        <TopGamificationBar
+          currentStreak={streak?.currentStreak ?? 0}
+          ranToday={streak?.ranToday}
+          pointsBalance={points?.balance ?? 0}
+          unreadCount={unreadNotifications}
+          onPressStreak={() => navigation.navigate('StreakDetails')}
+          onPressPoints={() => navigation.navigate('PointsHistory')}
+          onPressNotifications={() => navigation.navigate('Notifications')}
+        />
+
+        {/* Sub-navigation Tabs */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tabsRow}
+        >
+          {(
+            [
+              { key: 'live', label: `Live (${liveList.length})` },
+              { key: 'upcoming', label: `Upcoming (${upcomingList.length})` },
+              { key: 'my', label: `My Challenges (${myEvents.length})` },
+              { key: 'completed', label: `Completed (${completedEvents.length})` },
+            ] as const
+          ).map((tab) => {
+            const active = activeTab === tab.key;
+            return (
+              <TouchableOpacity
+                key={tab.key}
+                style={[styles.tabPill, active && styles.tabPillActive]}
+                onPress={() => setActiveTab(tab.key)}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.tabText, active && styles.tabTextActive]}>
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        {loading ? (
+          <View style={styles.centerBox}>
             <ActivityIndicator size="large" color={colors.neonCyan} />
-            <Text style={styles.statusSubtitle}>Loading live events...</Text>
+            <Text style={styles.loadingText}>Loading live events...</Text>
           </View>
-        ) : error ? (
-          <GlowingCard glow="pink" style={styles.stateCard}>
-            <View style={[styles.stateIconCircle, styles.errorIconCircle]}>
-              <Ionicons name="cloud-offline-outline" size={32} color={colors.pink} />
-            </View>
-            <Text style={styles.stateTitle}>Unable to Load Events</Text>
-            <Text style={styles.stateSubtitle}>{error}</Text>
-            <TouchableOpacity style={styles.actionBtn} onPress={handleRetry} activeOpacity={0.8}>
-              <Text style={styles.actionBtnText}>Retry</Text>
+        ) : errorMsg ? (
+          <GlowingCard style={styles.emptyCard}>
+            <Ionicons name="cloud-offline-outline" size={32} color={colors.pink} />
+            <Text style={styles.emptyTitle}>Connection Issue</Text>
+            <Text style={styles.emptySub}>{errorMsg}</Text>
+            <TouchableOpacity style={styles.retryBtn} onPress={fetchAll}>
+              <Text style={styles.retryBtnText}>Retry</Text>
             </TouchableOpacity>
           </GlowingCard>
-        ) : events.length === 0 ? (
-          <GlowingCard glow="cyan" style={styles.stateCard}>
-            <View style={styles.stateIconCircle}>
-              <Ionicons name="calendar-outline" size={32} color={colors.neonCyan} />
-            </View>
-            <Text style={styles.stateTitle}>No events available</Text>
-            <Text style={styles.stateSubtitle}>
-              There are currently no active or upcoming RunWars events. Pull down to refresh or check back soon.
+        ) : currentList.length === 0 ? (
+          <GlowingCard style={styles.emptyCard}>
+            <Ionicons
+              name={
+                activeTab === 'live'
+                  ? 'flame-outline'
+                  : activeTab === 'upcoming'
+                    ? 'calendar-outline'
+                    : activeTab === 'my'
+                      ? 'ribbon-outline'
+                      : 'trophy-outline'
+              }
+              size={34}
+              color={colors.neonCyan}
+            />
+            <Text style={styles.emptyTitle}>
+              {activeTab === 'live'
+                ? 'No Live Events Right Now'
+                : activeTab === 'upcoming'
+                  ? 'No Upcoming Events Scheduled'
+                  : activeTab === 'my'
+                    ? 'No Challenges Joined Yet'
+                    : 'No Completed Events Yet'}
             </Text>
-            <TouchableOpacity style={styles.actionBtn} onPress={handleRetry} activeOpacity={0.8}>
-              <Text style={styles.actionBtnText}>Refresh</Text>
-            </TouchableOpacity>
+            <Text style={styles.emptySub}>
+              {activeTab === 'my'
+                ? 'Join a live or upcoming challenge to start tracking GPS runs toward rewards.'
+                : 'New community challenges published by RunWars admins will appear here automatically.'}
+            </Text>
           </GlowingCard>
         ) : (
-          <View style={styles.contentWrap}>
-            {events.map((event) =>
-              event.type === 'surprise_gifts'
-                ? renderSurpriseGiftsEvent(event)
-                : renderStandardEvent(event)
-            )}
-          </View>
+          <View style={styles.listStack}>{currentList.map(renderEventCard)}</View>
         )}
       </ScrollView>
     </SafeAreaView>
@@ -348,440 +489,338 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
-  header: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingTop: 12,
-    paddingBottom: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1A2447',
-  },
-  headerTitle: {
-    fontSize: 22,
-    fontWeight: '900',
-    color: '#FFFFFF',
-    letterSpacing: 1.3,
-  },
-  headerSub: {
-    fontSize: 11.5,
-    color: colors.textSecondary,
-    fontWeight: '600',
-    marginTop: 2,
-  },
   scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 34,
+    paddingHorizontal: spacing.md,
+    paddingBottom: 36,
   },
-  scrollContentDesktop: {
-    maxWidth: 640,
-    width: '100%',
+  desktopContainer: {
+    maxWidth: 760,
     alignSelf: 'center',
-  },
-  loadingWrap: {
-    paddingVertical: 64,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  statusSubtitle: {
-    color: colors.textSecondary,
-    fontSize: 13,
-    marginTop: 12,
-  },
-  stateCard: {
-    paddingVertical: 34,
-    paddingHorizontal: 24,
-    alignItems: 'center',
-    marginTop: 12,
-  },
-  stateIconCircle: {
-    width: 66,
-    height: 66,
-    borderRadius: 33,
-    backgroundColor: colors.backgroundElevated,
-    borderWidth: 1.5,
-    borderColor: 'rgba(39, 232, 255, 0.4)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  errorIconCircle: {
-    borderColor: 'rgba(255, 84, 126, 0.45)',
-  },
-  stateTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#FFFFFF',
-    textAlign: 'center',
-    marginBottom: 8,
-  },
-  stateSubtitle: {
-    fontSize: 13,
-    color: colors.textSecondary,
-    textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: 20,
-  },
-  actionBtn: {
-    backgroundColor: colors.neonCyan,
-    paddingVertical: 11,
-    paddingHorizontal: 26,
-    borderRadius: 14,
-    ...shadows.cyanGlow,
-  },
-  actionBtnText: {
-    fontSize: 13,
-    fontWeight: '900',
-    color: '#070B1B',
-  },
-  contentWrap: {
-    gap: 20,
-  },
-  surpriseCard: {
-    backgroundColor: colors.backgroundElevated,
-    borderRadius: 24,
-    paddingVertical: 24,
-    paddingHorizontal: 20,
-    alignItems: 'center',
-  },
-  giftOuterRing: {
-    width: 124,
-    height: 124,
-    borderRadius: 62,
-    borderWidth: 3.5,
-    borderColor: colors.gold,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: 'rgba(255, 212, 71, 0.12)',
-    position: 'relative',
-    marginBottom: 16,
-    ...shadows.goldGlow,
-  },
-  giftInnerCircle: {
-    width: 102,
-    height: 102,
-    borderRadius: 51,
-    backgroundColor: '#371B7A',
-    justifyContent: 'center',
-    alignItems: 'center',
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  giftRibbonH: {
-    position: 'absolute',
-    height: 6,
     width: '100%',
-    backgroundColor: colors.gold,
-    top: 48,
   },
-  giftRibbonV: {
-    position: 'absolute',
-    width: 6,
-    height: '100%',
-    backgroundColor: colors.gold,
-    left: 48,
+  tabsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingVertical: 4,
+    marginBottom: 14,
   },
-  questionBadge: {
-    position: 'absolute',
-    top: -2,
-    right: -2,
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: '#FFFFFF',
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 2,
-    borderColor: colors.backgroundElevated,
+  tabPill: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
   },
-  questionText: {
-    fontSize: 18,
-    fontWeight: '900',
+  tabPillActive: {
+    backgroundColor: colors.neonCyan,
+    borderColor: colors.neonCyan,
+  },
+  tabText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  tabTextActive: {
     color: '#070B1B',
-  },
-  giftTitle: {
-    fontSize: 23,
     fontWeight: '900',
-    color: colors.gold,
-    letterSpacing: 0.3,
-    marginBottom: 4,
-    textAlign: 'center',
   },
-  giftSubtitle: {
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#E2E8F0',
+  listStack: {
+    gap: 14,
+  },
+  card: {
+    padding: 16,
+  },
+  bannerImage: {
+    width: '100%',
+    height: 130,
+    borderRadius: 14,
     marginBottom: 12,
-    textAlign: 'center',
+    backgroundColor: colors.backgroundElevated,
   },
-  rewardTag: {
+  badgeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    flexWrap: 'wrap',
+    gap: 8,
     marginBottom: 10,
   },
-  rewardTagText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.gold,
-  },
-  revealPill: {
+  statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.surface,
-    paddingVertical: 6,
-    paddingHorizontal: 16,
-    borderRadius: 18,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 10,
+    gap: 5,
+  },
+  badgeLive: {
+    backgroundColor: 'rgba(34, 197, 94, 0.16)',
     borderWidth: 1,
-    borderColor: '#24315E',
-    marginBottom: 20,
+    borderColor: 'rgba(34, 197, 94, 0.45)',
   },
-  revealPillText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.neonCyan,
+  badgeUpcoming: {
+    backgroundColor: 'rgba(57, 140, 255, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(57, 140, 255, 0.45)',
   },
-  podiumRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'flex-end',
-    width: '100%',
-    marginBottom: 14,
-    gap: 20,
+  badgeCompleted: {
+    backgroundColor: 'rgba(170, 180, 208, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(170, 180, 208, 0.35)',
   },
-  podiumItem: {
-    alignItems: 'center',
-    maxWidth: 92,
+  badgeCancelled: {
+    backgroundColor: 'rgba(255, 84, 126, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 84, 126, 0.45)',
   },
-  podiumItemCenter: {
-    marginBottom: 4,
+  livePulseDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: '#22C55E',
   },
-  avatarCircle: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  avatarRank1: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    backgroundColor: colors.gold,
-    borderWidth: 2.5,
-    borderColor: '#FEF08A',
-    ...shadows.goldGlow,
-  },
-  avatarRank2: {
-    backgroundColor: '#E2E8F0',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-  },
-  avatarRank3: {
-    backgroundColor: '#FB923C',
-    borderWidth: 2,
-    borderColor: '#FDBA74',
-  },
-  avatarRankText: {
-    fontSize: 15,
+  statusBadgeText: {
+    fontSize: 10.5,
     fontWeight: '900',
-    color: '#070B1B',
+    letterSpacing: 0.6,
   },
-  runnerNameText: {
-    fontSize: 12.5,
+  categoryChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 10,
+    backgroundColor: 'rgba(167, 107, 255, 0.16)',
+    maxWidth: 170,
+  },
+  categoryChipText: {
+    fontSize: 10.5,
     fontWeight: '700',
-    color: colors.textSecondary,
-    textAlign: 'center',
+    color: colors.purple,
   },
-  runnerNameTextGold: {
-    color: colors.gold,
+  participantChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 10,
+  },
+  participantChipText: {
+    fontSize: 10.5,
     fontWeight: '800',
   },
-  standingText: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: colors.textSecondary,
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  eventCard: {
-    backgroundColor: colors.backgroundElevated,
-    borderRadius: 24,
-    padding: 18,
-    alignItems: 'center',
-  },
-  scenicOuterWrap: {
-    position: 'relative',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  dateBadge: {
-    position: 'absolute',
-    top: 4,
-    left: -6,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: '#FFFFFF',
-    justifyContent: 'center',
-    alignItems: 'center',
-    zIndex: 10,
-    borderWidth: 2,
-    borderColor: colors.backgroundElevated,
-    ...shadows.md,
-  },
-  dateDayText: {
-    fontSize: 19,
+  eventTitle: {
+    fontSize: 18,
     fontWeight: '900',
-    color: '#070B1B',
-    lineHeight: 20,
+    color: colors.textPrimary,
+    marginBottom: 5,
   },
-  dateMonthText: {
-    fontSize: 9,
-    fontWeight: '800',
-    color: '#070B1B',
-    letterSpacing: 0.5,
+  eventDesc: {
+    fontSize: 13.5,
+    color: colors.textSecondary,
+    lineHeight: 19,
+    marginBottom: 12,
   },
-  graphicCircle: {
-    width: 210,
-    height: 210,
-    borderRadius: 105,
-    backgroundColor: '#FB923C',
-    borderWidth: 3.5,
-    borderColor: colors.neonCyan,
-    position: 'relative',
-    overflow: 'hidden',
-    justifyContent: 'flex-end',
-    ...shadows.cyanGlow,
-  },
-  sunCircle: {
-    position: 'absolute',
-    top: 26,
-    right: 38,
-    width: 82,
-    height: 82,
-    borderRadius: 41,
-    backgroundColor: '#FDE047',
-    shadowColor: '#FDE047',
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.9,
-    shadowRadius: 18,
-  },
-  mountainBack: {
-    position: 'absolute',
-    bottom: 42,
-    left: -30,
-    width: '130%',
-    height: 68,
-    backgroundColor: '#8B5CF6',
-    borderTopLeftRadius: 100,
-    borderTopRightRadius: 140,
-  },
-  mountainFront: {
-    position: 'absolute',
-    bottom: 32,
-    right: -20,
-    width: '120%',
-    height: 58,
-    backgroundColor: '#5B21B6',
-    borderTopLeftRadius: 120,
-    borderTopRightRadius: 80,
-  },
-  groundTrack: {
-    width: '100%',
-    height: 40,
-    backgroundColor: '#0E7490',
-  },
-  runnerGraphic: {
-    position: 'absolute',
-    bottom: 24,
-    left: 66,
-    zIndex: 5,
-  },
-  speedLine1: {
-    position: 'absolute',
-    bottom: 34,
-    left: 36,
-    width: 28,
-    height: 3,
-    backgroundColor: 'rgba(255, 255, 255, 0.72)',
-    borderRadius: 2,
-  },
-  speedLine2: {
-    position: 'absolute',
-    bottom: 27,
-    left: 112,
-    width: 40,
-    height: 3,
-    backgroundColor: 'rgba(255, 255, 255, 0.72)',
-    borderRadius: 2,
-  },
-  eventMetaCol: {
-    width: '100%',
-  },
-  metaPillsRow: {
+  metricsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
+    marginBottom: 10,
+  },
+  metricPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(39, 232, 255, 0.1)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  metricText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  metricPillGold: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 212, 71, 0.14)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  starIcon: {
+    fontSize: 12,
+  },
+  metricTextGold: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: colors.gold,
+  },
+  metaFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
     marginBottom: 12,
   },
-  metaChip: {
+  metaItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.surface,
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    gap: 5,
+    gap: 4,
   },
-  metaChipText: {
+  metaText: {
+    fontSize: 11.5,
+    color: colors.textSecondary,
+    fontWeight: '600',
+  },
+  typeTag: {
     fontSize: 11,
     fontWeight: '700',
-    color: colors.neonCyan,
+    color: colors.textMuted,
+    marginLeft: 'auto',
   },
-  eventInfoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingTop: 2,
-  },
-  eventTitleText: {
-    fontSize: 16.5,
-    fontWeight: '900',
-    color: '#FFFFFF',
-    marginBottom: 3,
-  },
-  eventSubtitleText: {
-    fontSize: 12.5,
-    color: colors.textSecondary,
-    fontWeight: '500',
-    lineHeight: 17,
-  },
-  registerBtn: {
-    backgroundColor: colors.neonCyan,
-    paddingVertical: 10,
-    paddingHorizontal: 18,
-    borderRadius: 14,
-    ...shadows.cyanGlow,
-  },
-  registeredBtn: {
-    backgroundColor: colors.surface,
+  progressSection: {
+    backgroundColor: colors.backgroundElevated,
+    borderRadius: 12,
+    padding: 10,
     borderWidth: 1,
     borderColor: colors.surfaceBorder,
-    shadowOpacity: 0,
-    elevation: 0,
+    marginBottom: 12,
   },
-  registerBtnText: {
+  progressHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  progressLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  progressPct: {
+    fontSize: 12,
+    fontWeight: '900',
+    color: colors.neonCyan,
+  },
+  progressTrack: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.surfaceBorder,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 4,
+  },
+  resultsBox: {
+    backgroundColor: 'rgba(255, 212, 71, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 212, 71, 0.28)',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 12,
+  },
+  resultRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  resultText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: colors.textPrimary,
+    flex: 1,
+  },
+  myResultSub: {
+    fontSize: 11.5,
+    color: colors.gold,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  primaryActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.neonCyan,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  primaryActionText: {
     fontSize: 13,
     fontWeight: '900',
     color: '#070B1B',
   },
-  registeredBtnText: {
+  secondaryActionBtn: {
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  secondaryActionText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: colors.textPrimary,
+  },
+  leaderboardIconBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(39, 232, 255, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(39, 232, 255, 0.35)',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    marginLeft: 'auto',
+  },
+  leaderboardBtnText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: colors.neonCyan,
+  },
+  centerBox: {
+    paddingVertical: 48,
+    alignItems: 'center',
+    gap: 10,
+  },
+  loadingText: {
     color: colors.textSecondary,
+    fontSize: 13,
+  },
+  emptyCard: {
+    padding: 28,
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.textPrimary,
+    marginTop: 6,
+  },
+  emptySub: {
+    fontSize: 13,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  retryBtn: {
+    marginTop: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: colors.neonCyan,
+  },
+  retryBtnText: {
+    fontSize: 13,
+    fontWeight: '900',
+    color: '#070B1B',
   },
 });

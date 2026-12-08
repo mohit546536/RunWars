@@ -1,6 +1,18 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { authApi, UserProfile } from '../services/api';
+import { isValidUserGender } from '../utils/avatars';
 import { storage } from '../services/storage';
+
+export function isProfileComplete(user?: UserProfile | null): boolean {
+  if (!user) return false;
+  const hasAge =
+    typeof user.age === 'number' &&
+    Number.isInteger(user.age) &&
+    user.age >= 1 &&
+    user.age <= 120;
+  const hasGender = isValidUserGender(user.gender);
+  return Boolean(hasAge && hasGender);
+}
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -30,6 +42,16 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         if (isMounted && storedToken && storedUser) {
           setToken(storedToken);
           setUser(storedUser);
+          // Background refresh from MongoDB Atlas so age, gender, and avatar stay fresh
+          authApi
+            .getMe(storedToken)
+            .then((res) => {
+              if (isMounted && res?.user) {
+                setUser(res.user);
+                storage.saveSession(storedToken, res.user).catch(() => {});
+              }
+            })
+            .catch(() => {});
         }
       } catch (err) {
         console.warn('[AuthContext] Session restore error:', err);

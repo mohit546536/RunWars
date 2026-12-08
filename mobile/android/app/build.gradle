@@ -98,8 +98,8 @@ android {
         applicationId 'com.runwars.app'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0.0"
+        versionCode 3
+        versionName "1.0.2"
 
         manifestPlaceholders = [
             googleMapsApiKey: googleMapsApiKey
@@ -121,13 +121,16 @@ android {
             keyPassword 'android'
         }
         release {
-            def uploadStoreFile = findProperty('RUNWARS_UPLOAD_STORE_FILE') ?: System.getenv('RUNWARS_UPLOAD_STORE_FILE') ?: ''
+            def uploadStoreFile = findProperty('RUNWARS_UPLOAD_STORE_FILE') ?: localProperties.getProperty('RUNWARS_UPLOAD_STORE_FILE') ?: System.getenv('RUNWARS_UPLOAD_STORE_FILE') ?: ''
             if (uploadStoreFile) {
                 storeFile file(uploadStoreFile)
-                storePassword(findProperty('RUNWARS_UPLOAD_STORE_PASSWORD') ?: System.getenv('RUNWARS_UPLOAD_STORE_PASSWORD') ?: '')
-                keyAlias(findProperty('RUNWARS_UPLOAD_KEY_ALIAS') ?: System.getenv('RUNWARS_UPLOAD_KEY_ALIAS') ?: '')
-                keyPassword(findProperty('RUNWARS_UPLOAD_KEY_PASSWORD') ?: System.getenv('RUNWARS_UPLOAD_KEY_PASSWORD') ?: '')
+                storePassword(findProperty('RUNWARS_UPLOAD_STORE_PASSWORD') ?: localProperties.getProperty('RUNWARS_UPLOAD_STORE_PASSWORD') ?: System.getenv('RUNWARS_UPLOAD_STORE_PASSWORD') ?: '')
+                keyAlias(findProperty('RUNWARS_UPLOAD_KEY_ALIAS') ?: localProperties.getProperty('RUNWARS_UPLOAD_KEY_ALIAS') ?: System.getenv('RUNWARS_UPLOAD_KEY_ALIAS') ?: '')
+                keyPassword(findProperty('RUNWARS_UPLOAD_KEY_PASSWORD') ?: localProperties.getProperty('RUNWARS_UPLOAD_KEY_PASSWORD') ?: System.getenv('RUNWARS_UPLOAD_KEY_PASSWORD') ?: '')
             }
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
         }
     }
     buildTypes {
@@ -135,8 +138,8 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            // Uses release upload keystore when RUNWARS_UPLOAD_STORE_FILE is set; otherwise falls back to debug keystore for test APKs.
-            def hasUploadKeystore = Boolean.valueOf((findProperty('RUNWARS_UPLOAD_STORE_FILE') ?: System.getenv('RUNWARS_UPLOAD_STORE_FILE') ?: '') != '')
+            // Uses release upload keystore when RUNWARS_UPLOAD_STORE_FILE is configured; otherwise falls back to debug keystore.
+            def hasUploadKeystore = Boolean.valueOf((findProperty('RUNWARS_UPLOAD_STORE_FILE') ?: localProperties.getProperty('RUNWARS_UPLOAD_STORE_FILE') ?: System.getenv('RUNWARS_UPLOAD_STORE_FILE') ?: '') != '')
             signingConfig hasUploadKeystore ? signingConfigs.release : signingConfigs.debug
             def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
             shrinkResources enableShrinkResources.toBoolean()

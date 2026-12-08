@@ -11,17 +11,21 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../types/navigation';
 import { colors, shadows } from '../../theme/colors';
 import { Card } from '../../components/Card';
+import { ConfirmDialogModal } from '../../components/ConfirmDialogModal';
 import { useAuth } from '../../context/AuthContext';
+import { useRunning } from '../../context/RunningContext';
 import { activitiesApi, ActivityRecord } from '../../services/api';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'ActivityHistory'>;
 
 export const ActivityHistoryScreen: React.FC<Props> = ({ navigation }) => {
   const { token } = useAuth();
+  const { notifyActivityMutation } = useRunning();
   const { width: windowWidth } = useWindowDimensions();
   const isDesktop = windowWidth >= 768;
 
@@ -29,6 +33,9 @@ export const ActivityHistoryScreen: React.FC<Props> = ({ navigation }) => {
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [activityToDelete, setActivityToDelete] = useState<ActivityRecord | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const fetchActivities = useCallback(async () => {
     if (!token) {
@@ -52,9 +59,41 @@ export const ActivityHistoryScreen: React.FC<Props> = ({ navigation }) => {
     fetchActivities();
   }, [fetchActivities]);
 
+  useFocusEffect(
+    useCallback(() => {
+      fetchActivities();
+    }, [fetchActivities])
+  );
+
   const onRefresh = () => {
     setIsRefreshing(true);
     fetchActivities();
+  };
+
+  const handleRequestDelete = (item: ActivityRecord) => {
+    if (deletingId) return;
+    setDeleteError(null);
+    setActivityToDelete(item);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!token || !activityToDelete || deletingId) return;
+    const target = activityToDelete;
+    setDeletingId(target._id);
+    setDeleteError(null);
+    try {
+      await activitiesApi.deleteActivity(token, target._id);
+      setActivities((prev) => prev.filter((item) => item._id !== target._id));
+      setActivityToDelete(null);
+      notifyActivityMutation();
+      // Sync with backend list to guarantee summary accuracy
+      fetchActivities();
+    } catch (err: any) {
+      setActivityToDelete(null);
+      setDeleteError(err?.message || 'Unable to delete activity. Please try again.');
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   const formatDuration = (seconds: number): string => {
@@ -121,6 +160,22 @@ export const ActivityHistoryScreen: React.FC<Props> = ({ navigation }) => {
                   <Text style={styles.routeBadgeText}>GPS Route</Text>
                 </View>
               )}
+              <TouchableOpacity
+                style={styles.deleteIconBtn}
+                onPress={(e: any) => {
+                  e?.stopPropagation?.();
+                  handleRequestDelete(item);
+                }}
+                disabled={deletingId === item._id}
+                accessibilityLabel={`Delete ${item.title || 'Outdoor Run'}`}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                {deletingId === item._id ? (
+                  <ActivityIndicator size="small" color="#F87171" />
+                ) : (
+                  <Ionicons name="trash-outline" size={16} color="#F87171" />
+                )}
+              </TouchableOpacity>
               <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
             </View>
           </View>
@@ -191,6 +246,13 @@ export const ActivityHistoryScreen: React.FC<Props> = ({ navigation }) => {
         </Text>
         <Text style={styles.sectionSubtitle}>Sorted newest first</Text>
       </View>
+
+      {deleteError ? (
+        <View style={styles.deleteErrorBanner}>
+          <Ionicons name="alert-circle-outline" size={16} color="#FCA5A5" />
+          <Text style={styles.deleteErrorText}>{deleteError}</Text>
+        </View>
+      ) : null}
     </View>
   );
 
@@ -286,6 +348,24 @@ export const ActivityHistoryScreen: React.FC<Props> = ({ navigation }) => {
           />
         )}
       </View>
+
+      <ConfirmDialogModal
+        visible={!!activityToDelete}
+        title="Delete Saved Activity?"
+        message={
+          activityToDelete
+            ? `Are you sure you want to permanently delete "${activityToDelete.title || 'Outdoor Run'}" (${activityToDelete.distanceKm.toFixed(2)} km)? Your stats and territories will be recalculated.`
+            : ''
+        }
+        cancelLabel="Cancel"
+        confirmLabel="Delete"
+        destructive
+        isLoading={!!deletingId}
+        onCancel={() => {
+          if (!deletingId) setActivityToDelete(null);
+        }}
+        onConfirm={handleConfirmDelete}
+      />
     </SafeAreaView>
   );
 };
@@ -444,6 +524,35 @@ const styles = StyleSheet.create({
   headerRight: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
+  },
+  deleteIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  deleteErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(220, 38, 38, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.45)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  deleteErrorText: {
+    flex: 1,
+    color: '#FECACA',
+    fontSize: 12,
+    fontWeight: '600',
   },
   routeBadge: {
     flexDirection: 'row',

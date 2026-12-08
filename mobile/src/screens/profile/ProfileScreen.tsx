@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -6,14 +6,12 @@ import {
   ScrollView,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
-  Platform,
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
-import { CompositeScreenProps } from '@react-navigation/native';
+import { CompositeScreenProps, useFocusEffect } from '@react-navigation/native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { MainTabParamList, RootStackParamList } from '../../types/navigation';
 import { colors, shadows } from '../../theme/colors';
@@ -21,14 +19,20 @@ import { PlayerAvatar } from '../../components/PlayerAvatar';
 import { StatCircle } from '../../components/StatCircle';
 import { GlowingCard } from '../../components/GlowingCard';
 import { SectionHeader } from '../../components/SectionHeader';
+import { ConfirmDialogModal } from '../../components/ConfirmDialogModal';
 import { useAuth } from '../../context/AuthContext';
+import { useRunning } from '../../context/RunningContext';
 import {
   activitiesApi,
   ActivitySummary,
   territoryApi,
   MyTerritoriesSummary,
 } from '../../services/api';
-import { formatRemainingOwnership } from '../../utils/territory';
+import {
+  calculateTerritoryAreaKm2,
+  formatRemainingOwnership,
+  formatTerritoryArea,
+} from '../../utils/territory';
 
 type Props = CompositeScreenProps<
   BottomTabScreenProps<MainTabParamList, 'ProfileTab'>,
@@ -38,7 +42,10 @@ type Props = CompositeScreenProps<
 type ProfileSubTab = 'week' | 'land' | 'badges';
 
 export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
-  const { user, token, logout } = useAuth();
+  const { user, token, logout, refreshUser } = useAuth();
+  const refreshUserRef = useRef(refreshUser);
+  refreshUserRef.current = refreshUser;
+  const { finishTrigger } = useRunning();
   const { width: windowWidth } = useWindowDimensions();
   const isDesktop = windowWidth >= 768;
 
@@ -48,50 +55,59 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
   const [activeSubTab, setActiveSubTab] = useState<ProfileSubTab>('week');
   const [selectedDayIdx, setSelectedDayIdx] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [logoutModalVisible, setLogoutModalVisible] = useState(false);
 
-  useEffect(() => {
-    let isMounted = true;
-    async function loadStats() {
-      if (!token) {
-        setIsLoading(false);
-        return;
-      }
-      try {
-        const [activityRes, territoryRes] = await Promise.allSettled([
-          activitiesApi.getSummary(token),
-          territoryApi.getMyTerritories(token),
-        ]);
-
-        if (!isMounted) return;
-
-        if (activityRes.status === 'fulfilled') {
-          setSummary(activityRes.value);
-          const days = activityRes.value?.week?.days || [];
-          const todayIdx = days.findIndex((d) => d.isToday);
-          setSelectedDayIdx(todayIdx >= 0 ? todayIdx : days.length > 0 ? days.length - 1 : null);
-        } else {
-          console.warn('[ProfileScreen] Error loading summary:', activityRes.reason);
-        }
-
-        if (territoryRes.status === 'fulfilled' && territoryRes.value) {
-          setMyTerritorySummary(territoryRes.value);
-          setTerritoryUnavailable(false);
-        } else {
-          setMyTerritorySummary(null);
-          setTerritoryUnavailable(true);
-        }
-      } finally {
-        if (isMounted) setIsLoading(false);
-      }
+  const loadStats = useCallback(async () => {
+    if (!token) {
+      setIsLoading(false);
+      return;
     }
+    try {
+      const [activityRes, territoryRes] = await Promise.allSettled([
+        activitiesApi.getSummary(token),
+        territoryApi.getMyTerritories(token),
+      ]);
 
-    loadStats();
-    return () => {
-      isMounted = false;
-    };
+      if (activityRes.status === 'fulfilled') {
+        setSummary(activityRes.value);
+        const days = activityRes.value?.week?.days || [];
+        const todayIdx = days.findIndex((d) => d.isToday);
+        setSelectedDayIdx(todayIdx >= 0 ? todayIdx : days.length > 0 ? days.length - 1 : null);
+      } else {
+        console.warn('[ProfileScreen] Error loading summary:', activityRes.reason);
+      }
+
+      if (territoryRes.status === 'fulfilled' && territoryRes.value) {
+        setMyTerritorySummary(territoryRes.value);
+        setTerritoryUnavailable(false);
+      } else {
+        setMyTerritorySummary(null);
+        setTerritoryUnavailable(true);
+      }
+    } finally {
+      setIsLoading(false);
+    }
   }, [token]);
 
+  useEffect(() => {
+    loadStats();
+  }, [loadStats]);
+
+  useFocusEffect(
+    useCallback(() => {
+      refreshUserRef.current();
+      loadStats();
+    }, [loadStats])
+  );
+
+  useEffect(() => {
+    if (finishTrigger > 0) {
+      loadStats();
+    }
+  }, [finishTrigger, loadStats]);
+
   const handleLogout = async () => {
+    setLogoutModalVisible(false);
     try {
       await logout();
     } catch (err) {
@@ -100,26 +116,7 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
   };
 
   const confirmLogout = () => {
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-        const confirmed = window.confirm(
-          'Are you sure you want to log out of your RunWars account?'
-        );
-        if (confirmed) {
-          handleLogout();
-        }
-        return;
-      }
-    }
-
-    Alert.alert(
-      'Log Out',
-      'Are you sure you want to log out of your RunWars account?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Log Out', style: 'destructive', onPress: handleLogout },
-      ]
-    );
+    setLogoutModalVisible(true);
   };
 
   const totalKm = summary?.allTime.totalKm ?? 0;
@@ -131,15 +128,15 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
 
   const memberSinceText = user?.createdAt
     ? new Date(user.createdAt).toLocaleDateString(undefined, {
-        month: 'long',
-        year: 'numeric',
-      })
+      month: 'long',
+      year: 'numeric',
+    })
     : 'Recently';
 
   const ownedSectorsCount =
     !territoryUnavailable &&
-    myTerritorySummary?.count !== null &&
-    myTerritorySummary?.count !== undefined
+      myTerritorySummary?.count !== null &&
+      myTerritorySummary?.count !== undefined
       ? String(myTerritorySummary.count)
       : '--';
 
@@ -164,6 +161,7 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
               <PlayerAvatar
                 name={user?.fullName}
                 avatarUrl={user?.avatarUrl}
+                gender={user?.gender}
                 size={94}
                 tone="purple"
                 badgeText="✓"
@@ -184,6 +182,16 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
                 <Ionicons name="mail-outline" size={13} color={colors.textSecondary} />
                 <Text style={styles.infoText}>{user?.email || 'N/A'}</Text>
               </View>
+              {(user?.age || user?.gender) && (
+                <View style={styles.infoRow}>
+                  <Ionicons name="person-outline" size={13} color={colors.textSecondary} />
+                  <Text style={styles.infoText}>
+                    {[user?.age ? `Age ${user.age}` : null, user?.gender || null]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </Text>
+                </View>
+              )}
               <View style={styles.infoRow}>
                 <Ionicons name="calendar-outline" size={13} color={colors.textSecondary} />
                 <Text style={styles.infoText}>Member since {memberSinceText}</Text>
@@ -224,7 +232,7 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
                 label={myTerritorySummary?.count === 1 ? 'sector owned' : 'sectors owned'}
                 sublabel={
                   myTerritorySummary?.dominanceScore !== null &&
-                  myTerritorySummary?.dominanceScore !== undefined
+                    myTerritorySummary?.dominanceScore !== undefined
                     ? `${myTerritorySummary.dominanceScore.toLocaleString()} pts`
                     : 'Area unavailable'
                 }
@@ -340,16 +348,23 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
                         sector.expiresAt,
                         sector.remainingOwnershipSeconds
                       ) || 'Active';
+                    const areaKm2 = calculateTerritoryAreaKm2(sector);
+                    const areaText = areaKm2 !== null ? formatTerritoryArea(areaKm2) : null;
+                    const zoneCount = sector.polygonsCount || sector.polygons?.length || 1;
                     return (
                       <View key={sector._id} style={styles.landRow}>
                         <View style={styles.landLeft}>
                           <View style={styles.landHexDot} />
                           <View>
                             <Text style={styles.landCellTitle}>
-                              {sector.cellId || 'Captured Sector'}
+                              {zoneCount > 1
+                                ? `Captured Territory (${zoneCount} zones)`
+                                : 'Captured Territory'}
                             </Text>
                             <Text style={styles.landCellSub}>
-                              {rem} • {sector.defenseCount ?? 0} defenses
+                              {[rem, areaText, `${sector.defenseCount ?? 0} runs`]
+                                .filter(Boolean)
+                                .join(' • ')}
                             </Text>
                           </View>
                         </View>
@@ -466,6 +481,86 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
 
             <TouchableOpacity
               style={styles.actionRow}
+              onPress={() => navigation.navigate('PointsHistory')}
+              activeOpacity={0.7}
+            >
+              <View style={styles.actionLeft}>
+                <View style={[styles.actionIconWrap, { backgroundColor: 'rgba(255, 212, 71, 0.14)' }]}>
+                  <Ionicons name="star-outline" size={18} color={colors.gold} />
+                </View>
+                <View>
+                  <Text style={styles.actionLabel}>Points History</Text>
+                  <Text style={styles.actionSubLabel}>View earned rewards & ledger</Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
+            </TouchableOpacity>
+
+            <View style={styles.actionDivider} />
+
+            <TouchableOpacity
+              style={styles.actionRow}
+              onPress={() => navigation.navigate('StreakDetails')}
+              activeOpacity={0.7}
+            >
+              <View style={styles.actionLeft}>
+                <View style={[styles.actionIconWrap, { backgroundColor: 'rgba(255, 138, 76, 0.16)' }]}>
+                  <Ionicons name="flame-outline" size={18} color="#FF8A4C" />
+                </View>
+                <View>
+                  <Text style={styles.actionLabel}>Daily Running Streak</Text>
+                  <Text style={styles.actionSubLabel}>Calendar & streak milestones</Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
+            </TouchableOpacity>
+
+            <View style={styles.actionDivider} />
+
+            <TouchableOpacity
+              style={styles.actionRow}
+              onPress={() => navigation.navigate('Notifications')}
+              activeOpacity={0.7}
+            >
+              <View style={styles.actionLeft}>
+                <View style={[styles.actionIconWrap, { backgroundColor: 'rgba(39, 232, 255, 0.14)' }]}>
+                  <Ionicons name="notifications-outline" size={18} color={colors.neonCyan} />
+                </View>
+                <Text style={styles.actionLabel}>Notifications</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
+            </TouchableOpacity>
+
+            {user?.role === 'admin' && (
+              <>
+                <View style={styles.actionDivider} />
+                <TouchableOpacity
+                  style={styles.actionRow}
+                  onPress={() => navigation.navigate('AdminDashboard')}
+                  activeOpacity={0.7}
+                >
+                  <View style={styles.actionLeft}>
+                    <View style={[styles.actionIconWrap, { backgroundColor: 'rgba(167, 107, 255, 0.2)' }]}>
+                      <Ionicons name="shield-checkmark-outline" size={18} color={colors.purple} />
+                    </View>
+                    <View>
+                      <Text style={[styles.actionLabel, { color: colors.purple, fontWeight: '800' }]}>
+                        Admin Dashboard
+                      </Text>
+                      <Text style={styles.actionSubLabel}>
+                        Manage events, challenges, participants & points
+                      </Text>
+                    </View>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={colors.purple} />
+                </TouchableOpacity>
+              </>
+            )}
+
+            <View style={styles.actionDivider} />
+
+            <TouchableOpacity
+              style={styles.actionRow}
               onPress={confirmLogout}
               activeOpacity={0.7}
             >
@@ -482,6 +577,17 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
           </GlowingCard>
         </View>
       </ScrollView>
+
+      <ConfirmDialogModal
+        visible={logoutModalVisible}
+        title="Log Out?"
+        message="Are you sure you want to log out of your RunWars account?"
+        cancelLabel="Cancel"
+        confirmLabel="Log Out"
+        destructive
+        onCancel={() => setLogoutModalVisible(false)}
+        onConfirm={handleLogout}
+      />
     </SafeAreaView>
   );
 };

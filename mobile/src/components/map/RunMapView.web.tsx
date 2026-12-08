@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, shadows } from '../../theme/colors';
+import { getTerritoryPolygonParts } from '../../utils/territory';
 import { RunMapViewProps, RunMapViewRef } from './RunMapView.types';
 
 export * from './RunMapView.types';
@@ -471,49 +472,38 @@ export const RunMapView = forwardRef<RunMapViewRef, RunMapViewProps>(
       territoriesLayerRef.current.clearLayers();
 
       (territories || []).forEach((t) => {
-        if (!t || !t.boundary) return;
+        if (!t) return;
+        const parts = getTerritoryPolygonParts(t as any);
+        if (parts.length === 0) return;
         const isMine = currentUserId && t.ownerId === currentUserId;
         const strokeColor = isMine ? '#1689E8' : '#EA580C';
         const fillColor = isMine ? 'rgba(22, 137, 232, 0.35)' : 'rgba(234, 88, 12, 0.35)';
 
-        let latLngs: [number, number][] = [];
-        const rawBoundary: any = t.boundary;
-        if (Array.isArray(rawBoundary)) {
-          latLngs = rawBoundary
-            .filter((b: any) => b && typeof b.latitude === 'number' && typeof b.longitude === 'number' && !isNaN(b.latitude) && !isNaN(b.longitude))
-            .map((b: any) => [Number(b.latitude), Number(b.longitude)]);
-        } else if (
-          rawBoundary &&
-          rawBoundary.type === 'Polygon' &&
-          Array.isArray(rawBoundary.coordinates) &&
-          Array.isArray(rawBoundary.coordinates[0])
-        ) {
-          latLngs = rawBoundary.coordinates[0]
-            .filter((pt: any) => Array.isArray(pt) && typeof pt[1] === 'number' && typeof pt[0] === 'number')
-            .map((pt: any) => [Number(pt[1]), Number(pt[0])]);
-        }
+        parts.forEach((part) => {
+          const outerLatLngs = part.coordinates.map((b) => [b.latitude, b.longitude]);
+          const holeLatLngs = part.holes.map((h) => h.map((b) => [b.latitude, b.longitude]));
+          const leafletRings = holeLatLngs.length > 0 ? [outerLatLngs, ...holeLatLngs] : outerLatLngs;
 
-        if (latLngs.length < 3) return;
+          const polygon = L.polygon(leafletRings, {
+            color: strokeColor,
+            fillColor: fillColor,
+            fillOpacity: 0.35,
+            weight: 2,
+          });
 
-        const polygon = L.polygon(latLngs, {
-          color: strokeColor,
-          fillColor: fillColor,
-          fillOpacity: 0.35,
-          weight: 2,
+          polygon.bindTooltip(
+            `<strong>${t.ownerName || t.ownerUsername || 'Runner'}</strong><br/>Score: ${t.score || 0} pts • Defenses: ${t.defenseCount || 0}`,
+            { className: 'runwars-territory-tooltip', direction: 'top', sticky: true }
+          );
+
+          polygon.on('click', () => {
+            if (onSelectTerritory) {
+              onSelectTerritory(t);
+            }
+          });
+
+          polygon.addTo(territoriesLayerRef.current);
         });
-
-        polygon.bindTooltip(
-          `<strong>${t.ownerName || t.ownerUsername || 'Runner'}</strong><br/>Score: ${t.score || 0} pts • Defenses: ${t.defenseCount || 0}`,
-          { className: 'runwars-territory-tooltip', direction: 'top', sticky: true }
-        );
-
-        polygon.on('click', () => {
-          if (onSelectTerritory) {
-            onSelectTerritory(t);
-          }
-        });
-
-        polygon.addTo(territoriesLayerRef.current);
       });
     }, [territories, currentUserId, onSelectTerritory]);
 

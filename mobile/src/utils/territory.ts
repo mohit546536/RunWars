@@ -28,6 +28,21 @@ export interface TerritoryCluster {
   center: { latitude: number; longitude: number };
 }
 
+export interface TerritoryPolygonPart {
+  coordinates: { latitude: number; longitude: number }[];
+  holes: { latitude: number; longitude: number }[][];
+}
+
+export interface TerritoryDisplayLayout {
+  key: string;
+  territory: EnrichedTerritoryRecord;
+  areaKm2: number | null;
+  displayPolygons: TerritoryPolygonPart[];
+  displayPolygon: { latitude: number; longitude: number }[];
+  displayCenter: { latitude: number; longitude: number };
+  isDisplaced: boolean;
+}
+
 const OPPONENT_PLAYER_PALETTES = [
   {
     stroke: '#FFD447', // Gold
@@ -269,6 +284,85 @@ export function calculatePolygonAreaKm2(
 }
 
 /**
+ * Extracts all disconnected polygon parts (and interior holes, if any) from a TerritoryRecord.
+ * Supports GeoJSON MultiPolygon/Polygon, polygons[][], and legacy single boundary[].
+ */
+export function getTerritoryPolygonParts(territory: TerritoryRecord): TerritoryPolygonPart[] {
+  if (!territory || typeof territory !== 'object') return [];
+
+  const toLatLngRing = (rawCoords: any): { latitude: number; longitude: number }[] => {
+    if (!Array.isArray(rawCoords)) return [];
+    const pts = rawCoords
+      .filter(
+        (pt: any) =>
+          Array.isArray(pt) &&
+          typeof pt[1] === 'number' &&
+          typeof pt[0] === 'number' &&
+          Number.isFinite(pt[1]) &&
+          Number.isFinite(pt[0])
+      )
+      .map((pt: any) => ({ latitude: Number(pt[1]), longitude: Number(pt[0]) }));
+    return deduplicateClosedRing(pts);
+  };
+
+  const geom: any = territory.geometry;
+  if (geom && geom.type === 'MultiPolygon' && Array.isArray(geom.coordinates)) {
+    const parts: TerritoryPolygonPart[] = [];
+    for (const poly of geom.coordinates) {
+      if (!Array.isArray(poly) || poly.length === 0) continue;
+      const outer = toLatLngRing(poly[0]);
+      if (outer.length < 3) continue;
+      const holes = poly
+        .slice(1)
+        .map(toLatLngRing)
+        .filter((h) => h.length >= 3);
+      parts.push({ coordinates: outer, holes });
+    }
+    if (parts.length > 0) return parts;
+  } else if (geom && geom.type === 'Polygon' && Array.isArray(geom.coordinates)) {
+    const outer = toLatLngRing(geom.coordinates[0]);
+    if (outer.length >= 3) {
+      const holes = geom.coordinates
+        .slice(1)
+        .map(toLatLngRing)
+        .filter((h: any[]) => h.length >= 3);
+      return [{ coordinates: outer, holes }];
+    }
+  }
+
+  if (Array.isArray(territory.polygons) && territory.polygons.length > 0) {
+    const parts = territory.polygons
+      .map((ring) => deduplicateClosedRing(ring || []))
+      .filter((ring) => ring.length >= 3)
+      .map((ring) => ({ coordinates: ring, holes: [] as { latitude: number; longitude: number }[][] }));
+    if (parts.length > 0) return parts;
+  }
+
+  const fallback = deduplicateClosedRing(territory.boundary || []);
+  return fallback.length >= 3 ? [{ coordinates: fallback, holes: [] }] : [];
+}
+
+/**
+ * Computes total territory area in km² across all disconnected MultiPolygon islands (minus holes),
+ * preferring canonical backend `areaKm2` when present.
+ */
+export function calculateTerritoryAreaKm2(territory: TerritoryRecord): number | null {
+  if (typeof territory?.areaKm2 === 'number' && Number.isFinite(territory.areaKm2) && territory.areaKm2 > 0) {
+    return territory.areaKm2;
+  }
+  const parts = getTerritoryPolygonParts(territory);
+  if (parts.length === 0) return null;
+
+  let totalKm2 = 0;
+  for (const part of parts) {
+    const outerArea = calculatePolygonAreaKm2(part.coordinates) || 0;
+    const holesArea = part.holes.reduce((acc, h) => acc + (calculatePolygonAreaKm2(h) || 0), 0);
+    totalKm2 += Math.max(0, outerArea - holesArea);
+  }
+  return Number.isFinite(totalKm2) && totalKm2 > 0 ? totalKm2 : null;
+}
+
+/**
  * Sums unique genuine completed running activities in kilometers (never counting duplicates or unfinished runs).
  * Automatically handles distanceKm or legacy distanceMeters if present.
  */
@@ -435,21 +529,61 @@ export function computeDisplayPinCoordinates(
 }
 
 /**
- * Converts genuine backend territory polygon boundary into a smooth, slightly organic
- * closed loop anchored cleanly to the real geographical coordinates.
- * Never fabricates polygons if genuine boundary vertices (< 3) are absent.
+ * Builds map display layouts anchored to true GPS MultiPolygon boundaries while keeping
+ * one non-overlapping avatar pin badge per logical player territory.
  */
-export function toOrganicTerritoryCoordinates(
-  territory: TerritoryRecord
+export function computeNonOverlappingTerritoryLayouts(
+  territories: EnrichedTerritoryRecord[],
+  currentUserId?: string
+): TerritoryDisplayLayout[] {
+  const valid = territories.filter(
+    (t) =>
+      t?.center &&
+      typeof t.center.latitude === 'number' &&
+      typeof t.center.longitude === 'number' &&
+      Number.isFinite(t.center.latitude) &&
+      Number.isFinite(t.center.longitude)
+  );
+  if (valid.length === 0) return [];
+
+  const pinCoords = computeDisplayPinCoordinates(valid, currentUserId);
+
+  return valid.map((t, idx) => {
+    const key = String(t._id || t.cellId || `terr-${idx}`);
+    const displayPolygons = toOrganicPolygonParts(t);
+    const displayPolygon = displayPolygons[0]?.coordinates || [];
+    const pin = pinCoords.get(key) || {
+      latitude: t.center.latitude,
+      longitude: t.center.longitude,
+    };
+    const isDisplaced =
+      Math.abs(pin.latitude - t.center.latitude) > 1e-6 ||
+      Math.abs(pin.longitude - t.center.longitude) > 1e-6;
+
+    return {
+      key,
+      territory: t,
+      areaKm2: calculateTerritoryAreaKm2(t),
+      displayPolygons,
+      displayPolygon,
+      displayCenter: pin,
+      isDisplaced,
+    };
+  });
+}
+
+function applySmoothPolygonRing(
+  ring: { latitude: number; longitude: number }[],
+  seedStr: string
 ): { latitude: number; longitude: number }[] {
-  const uniquePoints = deduplicateClosedRing(territory.boundary || []);
+  const uniquePoints = deduplicateClosedRing(ring);
   if (uniquePoints.length < 3) {
     return [];
   }
 
-  // Two closed Chaikin corner-cutting passes produce natural rounded map contours inside bounds
+  // Smooth corner transitions subtly while preserving true MultiPolygon boundaries & carved borders
   let current = uniquePoints;
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 1; pass++) {
     const next: { latitude: number; longitude: number }[] = [];
     for (let i = 0; i < current.length; i++) {
       const p0 = current[i];
@@ -466,22 +600,33 @@ export function toOrganicTerritoryCoordinates(
     current = next;
   }
 
-  // Add subtle deterministic contour variation anchored strictly inside the territory boundary
-  const seed = hashString(territory.cellId || territory._id || 'rw');
-  const phaseA = ((seed % 360) * Math.PI) / 180;
-  const phaseB = (((seed >>> 8) % 360) * Math.PI) / 180;
-  const cLat = current.reduce((acc, p) => acc + p.latitude, 0) / current.length;
-  const cLng = current.reduce((acc, p) => acc + p.longitude, 0) / current.length;
+  void seedStr;
+  return current;
+}
 
-  return current.map((pt, idx) => {
-    const theta = (idx / current.length) * Math.PI * 2;
-    const scale =
-      1 + 0.045 * Math.sin(theta * 3 + phaseA) + 0.025 * Math.cos(theta * 5 + phaseB);
-    return {
-      latitude: Number((cLat + (pt.latitude - cLat) * scale).toFixed(6)),
-      longitude: Number((cLng + (pt.longitude - cLng) * scale).toFixed(6)),
-    };
-  });
+/**
+ * Converts all MultiPolygon parts of a logical territory into smoothed renderable polygon rings.
+ */
+export function toOrganicPolygonParts(territory: TerritoryRecord): TerritoryPolygonPart[] {
+  const parts = getTerritoryPolygonParts(territory);
+  const seed = String(territory.cellId || territory._id || 'rw');
+  return parts
+    .map((part, idx) => ({
+      coordinates: applySmoothPolygonRing(part.coordinates, `${seed}_${idx}`),
+      holes: part.holes
+        .map((h, hIdx) => applySmoothPolygonRing(h, `${seed}_${idx}_h_${hIdx}`))
+        .filter((h) => h.length >= 3),
+    }))
+    .filter((part) => part.coordinates.length >= 3);
+}
+
+/**
+ * Converts genuine backend territory primary polygon boundary into a smoothed closed loop.
+ */
+export function toOrganicTerritoryCoordinates(
+  territory: TerritoryRecord
+): { latitude: number; longitude: number }[] {
+  return toOrganicPolygonParts(territory)[0]?.coordinates || [];
 }
 
 /**

@@ -36,6 +36,7 @@ interface RunningContextType {
   resumeRun: () => Promise<void>;
   finishRun: () => Promise<{ success: boolean; result?: FinishedRunResult; error?: string; isShortRun?: boolean }>;
   discardRun: () => void;
+  notifyActivityMutation: () => void;
 }
 
 const RunningContext = createContext<RunningContextType | undefined>(undefined);
@@ -255,9 +256,14 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
     setRouteCoordinates([]);
     lastPointRef.current = null;
     setGpsStatus('standby');
+    setGpsError(null);
     setIsSaving(false);
     isSavingRef.current = false;
   };
+
+  const notifyActivityMutation = useCallback(() => {
+    setFinishTrigger((prev) => prev + 1);
+  }, []);
 
   /**
    * Finish Run: Stops tracking, persists activity, evaluates territory,
@@ -313,6 +319,7 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
         calories,
         avgPace,
         routeCoordinates: cleanRoute,
+        source: 'gps',
       });
 
       const activityId = saveRes?.activity?._id || saveRes?.activity?.id;
@@ -326,12 +333,14 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
       if (activityId) {
         try {
           const claimRes = await territoryApi.claimTerritories(token, activityId);
-          if (claimRes?.success && claimRes.summary) {
-            conqueredCount = claimRes.summary.conquered || 0;
-            defendedCount = claimRes.summary.defended || 0;
-            scoreGained = claimRes.summary.scoreGained || 0;
-            if (claimRes.summary.claimedSectors?.[0]) {
-              sectorName = `Sector #${claimRes.summary.claimedSectors[0].slice(-4).toUpperCase()} Captured (+150 PTS)`;
+          if (claimRes?.success) {
+            conqueredCount = claimRes.summary?.conquered ?? claimRes.conqueredCount ?? 0;
+            defendedCount = claimRes.summary?.defended ?? claimRes.reinforcedCount ?? 0;
+            scoreGained = claimRes.summary?.scoreGained ?? claimRes.pointsEarned ?? 0;
+            const claimedSector =
+              claimRes.summary?.claimedSectors?.[0] || claimRes.territories?.[0]?.cellId;
+            if (claimedSector) {
+              sectorName = `Sector #${String(claimedSector).slice(-4).toUpperCase()} Captured (+${scoreGained || 150} PTS)`;
             }
           }
         } catch (claimErr: any) {
@@ -397,6 +406,7 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
         resumeRun,
         finishRun,
         discardRun,
+        notifyActivityMutation,
       }}
     >
       {children}
