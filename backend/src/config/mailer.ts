@@ -1,11 +1,11 @@
-import { Resend } from 'resend';
 import { isProductionEnv } from './env';
 
 export interface SendOtpResult {
   sent: boolean;
   messageId?: string;
+  message?: string;
   isDevMock?: boolean;
-  provider: 'resend' | 'dev-mock';
+  provider: 'apps-script' | 'dev-mock';
 }
 
 export class EmailDeliveryError extends Error {
@@ -27,187 +27,79 @@ export class EmailDeliveryError extends Error {
   }
 }
 
-const RESEND_TESTING_SENDER = 'onboarding@resend.dev';
-const SIMPLE_EMAIL_REGEX = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
-const DISPLAY_SENDER_REGEX = /^.+<\s*([^\s@<>]+@[^\s@<>]+\.[^\s@<>]+)\s*>$/;
+const APPS_SCRIPT_TIMEOUT_MS = 15000;
 
-const MAIL_PLACEHOLDER_KEYS = new Set([
-  're_replace_with_your_api_key',
-  'replace_with_resend_api_key',
-  'your_resend_api_key',
-  're_xxxxxxxxx',
-  're_123456789',
+const APPS_SCRIPT_PLACEHOLDER_URLS = new Set([
+  'https://script.google.com/macros/s/replace_with_deployment_id/exec',
+  'https://script.google.com/macros/s/your_deployment_id/exec',
+  'replace_with_apps_script_url',
 ]);
 
-const MAIL_PLACEHOLDER_FROMS = new Set([
-  'your_verified_sender@yourdomain.com',
-  'noreply@yourdomain.com',
-  'replace_with_sender_email',
-  'your_email@gmail.com',
+const APPS_SCRIPT_PLACEHOLDER_SECRETS = new Set([
+  'replace_with_apps_script_secret',
+  'your_apps_script_secret',
+  'changeme',
+  'change_me',
 ]);
 
-interface ResendMailConfig {
-  apiKey: string;
-  rawFrom: string;
-  fromAddress: string;
-  senderEmail: string;
-  hasValidFrom: boolean;
-  isUsingDefaultFrom: boolean;
-  isTestingSender: boolean;
+interface AppsScriptMailConfig {
+  webhookUrl: string;
+  secret: string;
+  hasValidUrl: boolean;
+  hasUrlValue: boolean;
+  hasValidSecret: boolean;
 }
 
-function extractSenderEmail(sender: string): string | null {
-  const trimmed = sender.trim();
-  if (!trimmed) {
-    return null;
+function isValidHttpsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
   }
-
-  const displayMatch = DISPLAY_SENDER_REGEX.exec(trimmed);
-  if (displayMatch) {
-    return displayMatch[1].trim().toLowerCase();
-  }
-
-  if (SIMPLE_EMAIL_REGEX.test(trimmed)) {
-    return trimmed.toLowerCase();
-  }
-
-  return null;
 }
 
-function formatFromAddress(sender: string): string {
-  const trimmed = sender.trim();
-  if (DISPLAY_SENDER_REGEX.test(trimmed)) {
-    return trimmed;
-  }
-  return `RunWars <${trimmed}>`;
-}
+function getAppsScriptConfig(): AppsScriptMailConfig {
+  const webhookUrl = process.env.APPS_SCRIPT_EMAIL_URL?.trim() || '';
+  const secret = process.env.APPS_SCRIPT_EMAIL_SECRET?.trim() || '';
 
-function getResendConfig(): ResendMailConfig {
-  const apiKey = process.env.RESEND_API_KEY?.trim() || '';
-  const rawFrom = process.env.RESEND_FROM_EMAIL?.trim() || '';
-  const isUsingDefaultFrom = !rawFrom;
-  const candidateFrom = rawFrom || RESEND_TESTING_SENDER;
-  const senderEmail = extractSenderEmail(candidateFrom) || '';
-  const isPlaceholderFrom =
-    MAIL_PLACEHOLDER_FROMS.has(candidateFrom.toLowerCase()) ||
-    MAIL_PLACEHOLDER_FROMS.has(senderEmail);
-  const hasValidFrom = Boolean(senderEmail) && !isPlaceholderFrom;
-  const fromAddress = hasValidFrom ? formatFromAddress(candidateFrom) : '';
-  const isTestingSender = senderEmail === RESEND_TESTING_SENDER;
+  const isPlaceholderUrl = APPS_SCRIPT_PLACEHOLDER_URLS.has(webhookUrl.toLowerCase());
+  const isPlaceholderSecret = APPS_SCRIPT_PLACEHOLDER_SECRETS.has(secret.toLowerCase());
+
+  const hasUrlValue = Boolean(webhookUrl) && !isPlaceholderUrl;
+  const hasValidUrl = hasUrlValue && isValidHttpsUrl(webhookUrl);
+  const hasValidSecret = Boolean(secret) && !isPlaceholderSecret;
 
   return {
-    apiKey,
-    rawFrom,
-    fromAddress,
-    senderEmail,
-    hasValidFrom,
-    isUsingDefaultFrom,
-    isTestingSender,
+    webhookUrl,
+    secret,
+    hasValidUrl,
+    hasUrlValue,
+    hasValidSecret,
   };
 }
 
+function sanitizeErrorText(text: string, secret: string, webhookUrl: string): string {
+  let clean = text || '';
+  if (secret) {
+    clean = clean.split(secret).join('[REDACTED]');
+  }
+  if (webhookUrl) {
+    clean = clean.split(webhookUrl).join('[REDACTED_URL]');
+  }
+  return clean;
+}
+
 /**
- * Checks whether a valid Resend API key and sender configuration are provided in the environment.
+ * Checks whether valid Google Apps Script Web App delivery credentials exist in the environment.
  */
 export function isEmailConfigured(): boolean {
-  const { apiKey, hasValidFrom } = getResendConfig();
-  return Boolean(
-    apiKey &&
-      !MAIL_PLACEHOLDER_KEYS.has(apiKey.toLowerCase()) &&
-      hasValidFrom
-  );
+  const { hasValidUrl, hasValidSecret } = getAppsScriptConfig();
+  return hasValidUrl && hasValidSecret;
 }
 
 /**
- * Checks whether the configured sender address is Resend's onboarding@resend.dev testing sender.
- */
-export function isUsingResendTestingSender(): boolean {
-  const { isTestingSender } = getResendConfig();
-  return isTestingSender;
-}
-
-function mapResendApiError(
-  error: { name?: string; statusCode?: number | null; message?: string },
-  isTestingSender: boolean
-): EmailDeliveryError {
-  const code = error.name || 'resend_api_error';
-  const rawMessage = error.message || 'Unknown Resend API error.';
-  const normalizedMsg = rawMessage.toLowerCase();
-
-  const isTestingRestriction =
-    isTestingSender &&
-    (error.statusCode === 403 ||
-      normalizedMsg.includes('testing emails') ||
-      normalizedMsg.includes('verify a domain') ||
-      normalizedMsg.includes('only send testing'));
-
-  if (isTestingRestriction) {
-    return new EmailDeliveryError(
-      'Email delivery was rejected by Resend testing-sender restrictions. While using onboarding@resend.dev, emails can only be delivered to your verified Resend account email until a custom sending domain is verified in RESEND_FROM_EMAIL.',
-      502,
-      code,
-      false
-    );
-  }
-
-  if (code === 'rate_limit_exceeded' || error.statusCode === 429) {
-    return new EmailDeliveryError(
-      'Email service is temporarily rate-limited. Please wait a moment and try again.',
-      429,
-      code,
-      true
-    );
-  }
-
-  if (code === 'daily_quota_exceeded' || code === 'monthly_quota_exceeded') {
-    return new EmailDeliveryError(
-      'Email service sending quota has been exceeded. Please try again later.',
-      503,
-      code,
-      false
-    );
-  }
-
-  if (
-    code === 'invalid_api_key' ||
-    code === 'missing_api_key' ||
-    code === 'restricted_api_key' ||
-    error.statusCode === 401
-  ) {
-    return new EmailDeliveryError(
-      'Email delivery service authentication failed on the server.',
-      502,
-      code,
-      false
-    );
-  }
-
-  if (
-    code === 'invalid_from_address' ||
-    code === 'validation_error' ||
-    code === 'invalid_parameter' ||
-    code === 'missing_required_field' ||
-    error.statusCode === 400 ||
-    error.statusCode === 422
-  ) {
-    return new EmailDeliveryError(
-      `Email delivery failed: ${rawMessage}`,
-      502,
-      code,
-      false
-    );
-  }
-
-  return new EmailDeliveryError(
-    `Email delivery failed: ${rawMessage}`,
-    502,
-    code,
-    error.statusCode === null || (typeof error.statusCode === 'number' && error.statusCode >= 500)
-  );
-}
-
-/**
- * Sends a 6-digit OTP email to the user via the Resend HTTP API.
+ * Sends a 6-digit OTP email to the user via the deployed Google Apps Script Web App HTTP endpoint.
  */
 export async function sendOtpEmail(
   toEmail: string,
@@ -215,148 +107,175 @@ export async function sendOtpEmail(
   type: 'signup' | 'forgot-password'
 ): Promise<SendOtpResult> {
   const cleanToEmail = toEmail.trim();
-  const config = getResendConfig();
+  const config = getAppsScriptConfig();
 
-  const isSignup = type === 'signup';
-  const subject = isSignup
-    ? 'RunWars - Verify Your Email Address'
-    : 'RunWars - Password Reset Verification Code';
-
-  const titleText = isSignup ? 'Verify Your Email' : 'Password Reset Code';
-  const actionText = isSignup
-    ? 'Thank you for registering with RunWars. Enter the 6-digit code below to activate your runner account:'
-    : 'We received a request to reset your RunWars account password. Enter the 6-digit recovery code below:';
-
-  const htmlContent = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #F5F7FA; padding: 32px 16px;">
-      <div style="max-width: 480px; margin: 0 auto; background-color: #FFFFFF; border-radius: 16px; border: 1px solid #E8EDF3; padding: 32px; box-shadow: 0 4px 12px rgba(23, 33, 47, 0.05);">
-        <div style="text-align: center; margin-bottom: 24px;">
-          <div style="display: inline-block; width: 50px; height: 50px; line-height: 50px; background-color: #1689E8; border-radius: 12px; color: #FFFFFF; font-size: 24px; font-weight: bold;">⚡</div>
-          <h1 style="color: #17212F; font-size: 24px; margin: 12px 0 4px 0; font-weight: 800;">RunWars</h1>
-          <p style="color: #7B8794; font-size: 13px; margin: 0;">Gamified GPS Fitness & Training</p>
-        </div>
-
-        <h2 style="color: #17212F; font-size: 18px; font-weight: 700; margin-bottom: 8px;">${titleText}</h2>
-        <p style="color: #7B8794; font-size: 14px; line-height: 20px; margin-bottom: 24px;">${actionText}</p>
-
-        <div style="background-color: #F8FAFC; border: 1.5px solid #1689E8; border-radius: 12px; padding: 18px; text-align: center; margin-bottom: 20px;">
-          <span style="font-size: 32px; font-weight: 800; letter-spacing: 6px; color: #1689E8; font-family: monospace;">${otpCode}</span>
-        </div>
-
-        <p style="color: #F97316; font-size: 12px; font-weight: 600; text-align: center; margin: 0 0 24px 0;">
-          ⏱ This code will expire in 5 minutes.
-        </p>
-
-        <div style="border-top: 1px solid #E8EDF3; padding-top: 16px;">
-          <p style="color: #9AA5B1; font-size: 12px; line-height: 16px; margin: 0;">
-            If you did not request this verification code, please ignore this email. Never share your verification code with anyone.
-          </p>
-        </div>
-      </div>
-    </div>
-  `;
-
-  const textContent = [
-    'RunWars - Gamified GPS Fitness & Training',
-    '',
-    titleText,
-    actionText,
-    '',
-    `Verification Code: ${otpCode}`,
-    'This code will expire in 5 minutes.',
-    '',
-    'If you did not request this verification code, please ignore this email. Never share your verification code with anyone.',
-  ].join('\n');
-
-  const hasValidKey = Boolean(
-    config.apiKey && !MAIL_PLACEHOLDER_KEYS.has(config.apiKey.toLowerCase())
-  );
-
-  if (!hasValidKey) {
+  if (!config.hasUrlValue || !config.hasValidSecret) {
     if (isProductionEnv()) {
       throw new EmailDeliveryError(
-        'Email delivery service is not configured on the server. Set RESEND_API_KEY and RESEND_FROM_EMAIL in environment variables.',
+        'Email delivery service is not configured on the server. Set APPS_SCRIPT_EMAIL_URL and APPS_SCRIPT_EMAIL_SECRET in environment variables.',
         503,
         'email_not_configured',
         false
       );
     }
 
-    // In local development without RESEND_API_KEY, allow OTP flow testing with logged dev code
+    // In local development without Apps Script configuration, allow OTP flow testing with logged dev code
     console.warn('\n======================================================');
-    console.warn('⚠️  [RESEND_API_KEY NOT CONFIGURED IN backend/.env]');
+    console.warn('⚠️  [APPS_SCRIPT_EMAIL_URL / APPS_SCRIPT_EMAIL_SECRET NOT CONFIGURED IN backend/.env]');
     console.warn(`Target Email: ${cleanToEmail}`);
     console.warn(`Type: ${type}`);
     console.warn(`🔑 Generated OTP Code: >>> [ ${otpCode} ] <<<`);
     console.warn('------------------------------------------------------');
-    console.warn('Set RESEND_API_KEY and RESEND_FROM_EMAIL (e.g. onboarding@resend.dev) in backend/.env');
+    console.warn('Set APPS_SCRIPT_EMAIL_URL and APPS_SCRIPT_EMAIL_SECRET in backend/.env');
     console.warn('======================================================\n');
 
     return { sent: false, isDevMock: true, provider: 'dev-mock' };
   }
 
-  if (!config.hasValidFrom) {
+  if (!config.hasValidUrl) {
     throw new EmailDeliveryError(
-      'Invalid RESEND_FROM_EMAIL configuration on the server. Provide a valid sender email address or onboarding@resend.dev.',
+      'Invalid APPS_SCRIPT_EMAIL_URL configuration on the server. Provide a valid HTTPS Google Apps Script Web App URL.',
       500,
-      'invalid_from_config',
+      'invalid_webhook_url',
       false
     );
   }
 
-  if (config.isUsingDefaultFrom) {
-    console.warn(
-      '⚠️  [Resend Config] RESEND_FROM_EMAIL is unset; defaulting to onboarding@resend.dev testing sender.'
-    );
-  }
-
-  const resend = new Resend(config.apiKey);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), APPS_SCRIPT_TIMEOUT_MS);
 
   try {
-    const { data, error } = await resend.emails.send({
-      from: config.fromAddress,
-      to: [cleanToEmail],
-      subject,
-      html: htmlContent,
-      text: textContent,
+    // Google Apps Script Web Apps process doPost(e) on POST and return a 302 redirect
+    // to script.googleusercontent.com for the JSON response body; redirect:'follow'
+    // converts the 302 redirect to GET per Fetch spec cleanly.
+    const response = await fetch(config.webhookUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        secret: config.secret,
+        email: cleanToEmail,
+        otp: otpCode,
+      }),
+      redirect: 'follow',
+      signal: controller.signal,
     });
 
-    if (error) {
-      const mapped = mapResendApiError(error, config.isTestingSender);
-      console.error('\n❌ [Resend API Error]', {
-        name: error.name,
-        statusCode: error.statusCode,
-        message: error.message,
-      });
-      throw mapped;
-    }
+    const rawBody = await response.text();
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    const isHtmlResponse = contentType.includes('text/html') || /^\s*</.test(rawBody);
 
-    if (!data?.id) {
+    if (isHtmlResponse) {
+      console.error('\n❌ [Apps Script Error] Unexpected HTML response received.', {
+        status: response.status,
+      });
       throw new EmailDeliveryError(
-        'Resend email API did not return a delivery message ID.',
+        'Email delivery endpoint returned an unexpected HTML response instead of JSON. Verify APPS_SCRIPT_EMAIL_URL and ensure Web App access is set to Anyone.',
         502,
-        'missing_message_id',
-        true
+        'invalid_apps_script_response',
+        false
       );
     }
 
+    let parsed: any = null;
+    if (rawBody.trim()) {
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        console.error('\n❌ [Apps Script Error] Malformed non-JSON response.', {
+          status: response.status,
+        });
+        throw new EmailDeliveryError(
+          'Email delivery service returned malformed non-JSON response.',
+          502,
+          'malformed_apps_script_json',
+          true
+        );
+      }
+    }
+
+    if (!response.ok) {
+      const upstreamMsg = sanitizeErrorText(
+        String(parsed?.message || parsed?.error || response.statusText || 'Request failed'),
+        config.secret,
+        config.webhookUrl
+      );
+      const statusCode = response.status === 429 ? 429 : 502;
+      const retryable = response.status === 429 || response.status >= 500;
+      console.error('\n❌ [Apps Script HTTP Error]', {
+        status: response.status,
+        message: upstreamMsg,
+      });
+      throw new EmailDeliveryError(
+        `Email delivery failed: ${upstreamMsg}`,
+        statusCode,
+        `apps_script_http_${response.status}`,
+        retryable
+      );
+    }
+
+    if (!parsed || typeof parsed !== 'object' || parsed.success !== true) {
+      const safeErrorMsg = sanitizeErrorText(
+        String(parsed?.message || parsed?.error || 'Google Apps Script did not confirm email delivery.'),
+        config.secret,
+        config.webhookUrl
+      );
+      console.error('\n❌ [Apps Script Delivery Rejected]', {
+        message: safeErrorMsg,
+      });
+      throw new EmailDeliveryError(
+        `Email delivery failed: ${safeErrorMsg}`,
+        502,
+        'apps_script_rejected',
+        false
+      );
+    }
+
+    const deliveryMessage =
+      typeof parsed.message === 'string' && parsed.message.trim()
+        ? parsed.message.trim()
+        : 'OTP email sent';
+
     console.log('\n======================================================');
-    console.log(`✉️  [Resend Sent] Verification email queued for ${cleanToEmail}`);
-    console.log(`📡 Message ID: ${data.id}`);
+    console.log(`✉️  [Apps Script Sent] OTP email delivered to ${cleanToEmail}`);
+    console.log(`📨 Status: ${deliveryMessage}`);
     console.log('======================================================\n');
 
-    return { sent: true, messageId: data.id, provider: 'resend' };
+    return {
+      sent: true,
+      message: deliveryMessage,
+      provider: 'apps-script',
+    };
   } catch (err: any) {
     if (err instanceof EmailDeliveryError) {
       throw err;
     }
 
-    console.error('\n❌ [Resend Delivery Failure]', err?.message || 'Unexpected email delivery failure.');
+    if (err?.name === 'AbortError') {
+      console.error('\n❌ [Apps Script Timeout] Request exceeded timeout window.');
+      throw new EmailDeliveryError(
+        'Email delivery timed out while contacting Google Apps Script. Please try again.',
+        504,
+        'apps_script_timeout',
+        true
+      );
+    }
+
+    const safeMessage = sanitizeErrorText(
+      err?.message || 'Unexpected error contacting Google Apps Script.',
+      config.secret,
+      config.webhookUrl
+    );
+    console.error('\n❌ [Apps Script Delivery Failure]', safeMessage);
     throw new EmailDeliveryError(
-      `Email delivery failed: ${err?.message || 'Unexpected error contacting Resend API.'}`,
+      `Email delivery failed: ${safeMessage}`,
       502,
-      'resend_unexpected_error',
+      'apps_script_network_error',
       true
     );
+  } finally {
+    clearTimeout(timeoutId);
   }
 }

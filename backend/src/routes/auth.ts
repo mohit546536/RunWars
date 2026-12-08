@@ -38,7 +38,7 @@ function serializeUser(user: any) {
 }
 
 /**
- * Enforces the 60-second resend cooldown, dispatches the OTP email via Resend,
+ * Enforces the 60-second resend cooldown, dispatches the OTP email via the email mailer,
  * and persists the hashed OTP only once delivery succeeds so failed sends never
  * leave stale codes or trigger spurious cooldown lockouts.
  */

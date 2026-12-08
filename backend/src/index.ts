@@ -17,7 +17,7 @@ import { territoryRouter } from './routes/territory';
 import { runnersRouter } from './routes/runners';
 import { eventsRouter } from './routes/events';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
-import { isEmailConfigured, isUsingResendTestingSender } from './config/mailer';
+import { isEmailConfigured } from './config/mailer';
 
 dotenv.config();
 
@@ -81,21 +81,15 @@ app.use(errorHandler);
 async function startServer(port: number = PORT): Promise<any> {
   try {
     const mailConfigured = isEmailConfigured();
-    const usingTestingSender = isUsingResendTestingSender();
-    validateProductionEnv(mailConfigured, usingTestingSender);
+    validateProductionEnv(mailConfigured);
     await connectDB();
 
     const server = app.listen(port, HOST, () => {
-      const emailStatusLabel = !mailConfigured
-        ? 'NOT CONFIGURED'
-        : usingTestingSender
-          ? 'RESEND ACTIVE (TESTING SENDER: onboarding@resend.dev)'
-          : 'RESEND ACTIVE';
       console.log(`\n======================================================`);
       console.log(`🚀 RunWars API Server running (${isProductionEnv() ? 'PRODUCTION' : 'DEVELOPMENT'}) on ${HOST}:${port}`);
       console.log(`🩺 Health Check:       /api/health & /api/health/db`);
       console.log(`🔒 CORS Origins:       ${allowedOrigins.size > 0 ? Array.from(allowedOrigins).join(', ') : (isProductionEnv() ? 'Native mobile / non-browser clients only' : 'Localhost dev origins + Native mobile')}`);
-      console.log(`📧 Email Delivery:     ${emailStatusLabel}`);
+      console.log(`📧 Email Delivery:     ${mailConfigured ? 'GOOGLE APPS SCRIPT ACTIVE' : 'NOT CONFIGURED'}`);
       console.log(`======================================================\n`);
     });
 

@@ -15,7 +15,7 @@ healthRouter.get('/', (req: Request, res: Response) => {
     version: '1.0.0',
     uptime: Math.floor(process.uptime()),
     emailConfigured: isEmailConfigured(),
-    emailProvider: 'resend',
+    emailProvider: 'apps-script',
     timestamp: new Date().toISOString(),
   });
 });
