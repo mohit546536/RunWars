@@ -868,15 +868,33 @@ export const territoryApi = {
   },
 
   /**
-   * Fetch territory dominance leaderboard
+   * Fetch complete territory leaderboard (loads all pages automatically if server paginates)
    */
   async getLeaderboard(): Promise<TerritoryLeaderboardRunner[]> {
     try {
       const res = await apiFetch('/api/territories/leaderboard', {
         headers: { 'Content-Type': 'application/json' },
       });
-      const json = await handleResponse<TerritoryLeaderboardRunner[]>(res);
-      return json.data || [];
+      const json: any = await handleResponse<TerritoryLeaderboardRunner[]>(res);
+      const collected: TerritoryLeaderboardRunner[] = Array.isArray(json?.data) ? [...json.data] : [];
+
+      if (json?.hasMore === true) {
+        const limit = typeof json.limit === 'number' && json.limit > 0 ? json.limit : collected.length || 50;
+        let page = (typeof json.page === 'number' ? json.page : 1) + 1;
+        while (page <= 50) {
+          const nextRes = await apiFetch(`/api/territories/leaderboard?page=${page}&limit=${limit}`, {
+            headers: { 'Content-Type': 'application/json' },
+          });
+          const nextJson: any = await handleResponse<TerritoryLeaderboardRunner[]>(nextRes);
+          const batch = Array.isArray(nextJson?.data) ? nextJson.data : [];
+          if (batch.length === 0) break;
+          collected.push(...batch);
+          if (!nextJson?.hasMore) break;
+          page += 1;
+        }
+      }
+
+      return collected;
     } catch (err: any) {
       throw formatNetworkError(err);
     }

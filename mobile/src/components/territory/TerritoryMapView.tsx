@@ -15,12 +15,14 @@ import {
   Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import MapView, { Marker, Polygon, PROVIDER_GOOGLE, Region } from 'react-native-maps';
+import MapView, { Marker, Polygon, Polyline, PROVIDER_GOOGLE, Region } from 'react-native-maps';
 import { colors, shadows } from '../../theme/colors';
 import { TerritoryRecord } from '../../services/api';
 import {
   DARK_GOOGLE_MAP_STYLE,
+  DEFAULT_TERRITORY_CLUSTER_GAP_KM,
   TerritoryDisplayLayout,
+  buildClusterFrameCoordinates,
   buildOpponentPaletteMap,
   calculateTerritoryAreaKm2,
   clusterTerritoriesByProximity,
@@ -93,9 +95,9 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
     // Allow native Android Marker bitmaps enough frames to measure & draw Text/Avatar glyphs
     useEffect(() => {
       setMarkersSettled(false);
-      const t = setTimeout(() => setMarkersSettled(true), 850);
+      const t = setTimeout(() => setMarkersSettled(true), 1300);
       return () => clearTimeout(t);
-    }, [ownedTerritories, isMapReady]);
+    }, [territoryLayouts, isMapReady]);
 
     const animateTo = useCallback(
       (coords: { latitude: number; longitude: number }, zoom = 15) => {
@@ -109,49 +111,20 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
       (clusterList: TerritoryRecord[]) => {
         if (!mapRef.current || clusterList.length === 0) return;
 
-        const allPoints: { latitude: number; longitude: number }[] = [];
-        clusterList.forEach((t) => {
-          const layout = layoutByKey.get(String(t._id || t.cellId));
-          const ctr = layout?.displayCenter || t.center;
-          const nearbyParts = (layout?.displayPolygons || []).filter((part) => {
-            if (!part.coordinates.length || !ctr) return true;
-            return haversineDistanceKm(ctr, part.coordinates[0]) <= 15;
-          });
-          const ptsList = nearbyParts.length > 0
-            ? nearbyParts.flatMap((part) => part.coordinates)
-            : layout?.displayPolygon?.length
-              ? layout.displayPolygon
-              : t.boundary;
-
-          if (Array.isArray(ptsList) && ptsList.length >= 3) {
-            ptsList.forEach((p) => {
-              if (
-                p &&
-                typeof p.latitude === 'number' &&
-                typeof p.longitude === 'number' &&
-                Number.isFinite(p.latitude) &&
-                Number.isFinite(p.longitude)
-              ) {
-                allPoints.push({ latitude: p.latitude, longitude: p.longitude });
-              }
-            });
-          } else if (
-            ctr &&
-            typeof ctr.latitude === 'number' &&
-            typeof ctr.longitude === 'number'
-          ) {
-            allPoints.push({ latitude: ctr.latitude, longitude: ctr.longitude });
-          }
-        });
+        const allPoints = buildClusterFrameCoordinates(
+          clusterList,
+          layoutByKey,
+          DEFAULT_TERRITORY_CLUSTER_GAP_KM
+        );
 
         if (allPoints.length === 0) return;
         if (allPoints.length === 1) {
-          mapRef.current.animateCamera({ center: allPoints[0], zoom: 18 }, { duration: 450 });
+          mapRef.current.animateCamera({ center: allPoints[0], zoom: 17.2 }, { duration: 450 });
           return;
         }
 
         mapRef.current.fitToCoordinates(allPoints, {
-          edgePadding: { top: 72, right: 64, bottom: 86, left: 64 },
+          edgePadding: { top: 82, right: 68, bottom: 92, left: 68 },
           animated: true,
         });
       },
@@ -161,7 +134,11 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
     const fitTerritories = useCallback(
       (list: TerritoryRecord[]) => {
         if (list.length === 0) return;
-        const clusters = clusterTerritoriesByProximity(list, currentUserId, 45);
+        const clusters = clusterTerritoriesByProximity(
+          list,
+          currentUserId,
+          DEFAULT_TERRITORY_CLUSTER_GAP_KM
+        );
         if (clusters.length === 0) return;
 
         const targetCluster = clusters[clusterCursorRef.current % clusters.length];
@@ -202,15 +179,19 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
       invalidateSize: () => {},
     }));
 
-    // Auto-frame owned registered-user territories cleanly without manual zoom controls
+    // Auto-frame owned registered-user territories at readable street/neighborhood scale
     useEffect(() => {
       if (!isMapReady || hasCenteredRef.current) return;
       if (ownedTerritories.length > 0) {
         hasCenteredRef.current = true;
-        const clusters = clusterTerritoriesByProximity(ownedTerritories, currentUserId, 45);
+        const clusters = clusterTerritoriesByProximity(
+          ownedTerritories,
+          currentUserId,
+          DEFAULT_TERRITORY_CLUSTER_GAP_KM
+        );
         if (currentLocation && clusters.length > 0) {
           const nearby = clusters.find(
-            (c) => haversineDistanceKm(currentLocation, c.center) <= 35
+            (c) => haversineDistanceKm(currentLocation, c.center) <= 25
           );
           if (nearby) {
             fitClusterPoints(nearby.territories);
@@ -229,15 +210,15 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
         ? {
             latitude: territoryLayouts[0].displayCenter.latitude,
             longitude: territoryLayouts[0].displayCenter.longitude,
-            latitudeDelta: 0.0018,
-            longitudeDelta: 0.0018,
+            latitudeDelta: 0.0045,
+            longitudeDelta: 0.0045,
           }
         : ownedTerritories.length > 0
           ? {
               latitude: ownedTerritories[0].center.latitude,
               longitude: ownedTerritories[0].center.longitude,
-              latitudeDelta: 0.0018,
-              longitudeDelta: 0.0018,
+              latitudeDelta: 0.0045,
+              longitudeDelta: 0.0045,
             }
           : FALLBACK_REGION;
 
@@ -337,9 +318,9 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                   <React.Fragment key={`${keyBase}-part-${partIdx}`}>
                     <Polygon
                       coordinates={polyPart.coordinates}
-                      holes={polyPart.holes}
+                      holes={polyPart.holes.length > 0 ? polyPart.holes : undefined}
                       strokeColor={isSelected ? 'rgba(255, 255, 255, 0.58)' : theme.glowColor}
-                      fillColor="transparent"
+                      fillColor="rgba(0, 0, 0, 0)"
                       strokeWidth={isSelected ? 10 : 8}
                       zIndex={isSelected ? 30 : polygonLayerBase}
                       tappable={false}
@@ -347,7 +328,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
 
                     <Polygon
                       coordinates={polyPart.coordinates}
-                      holes={polyPart.holes}
+                      holes={polyPart.holes.length > 0 ? polyPart.holes : undefined}
                       strokeColor={isSelected ? '#FFFFFF' : theme.strokeColor}
                       fillColor={theme.fillColor}
                       strokeWidth={isSelected ? 3.5 : isMine ? 3 : 2.5}
@@ -361,6 +342,25 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                     />
                   </React.Fragment>
                 ))}
+
+                {/* Dashed tether when avatar pin was collision-offset from its polygon center */}
+                {hasCenter &&
+                  !compact &&
+                  layout.isDisplaced &&
+                  t.center &&
+                  typeof t.center.latitude === 'number' &&
+                  typeof t.center.longitude === 'number' && (
+                    <Polyline
+                      coordinates={[
+                        { latitude: Number(t.center.latitude), longitude: Number(t.center.longitude) },
+                        { latitude: Number(pinCoord.latitude), longitude: Number(pinCoord.longitude) },
+                      ]}
+                      strokeColor={theme.strokeColor}
+                      strokeWidth={1.5}
+                      lineDashPattern={[4, 4]}
+                      zIndex={38}
+                    />
+                  )}
 
                 {/* Minimal Geographical Player Avatar + Name & Area Badge */}
                 {hasCenter && (

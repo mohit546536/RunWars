@@ -26,7 +26,7 @@ import {
   TerritoryLeaderboardRunner,
 } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
-import { formatTerritoryArea } from '../../utils/territory';
+import { formatTerritoryArea, sortAndRankTerritoryLeaderboard } from '../../utils/territory';
 
 type Props = CompositeScreenProps<
   BottomTabScreenProps<MainTabParamList, 'LeaderboardTab'>,
@@ -111,7 +111,11 @@ export const LeaderboardScreen: React.FC<Props> = () => {
   };
 
   const currentUserId = user?.id || user?._id;
-  const activeList = activeTab === 'territory' ? territoryRunners : runners;
+  const normalizedTerritoryRunners = React.useMemo(
+    () => sortAndRankTerritoryLeaderboard(territoryRunners),
+    [territoryRunners]
+  );
+  const activeList = activeTab === 'territory' ? normalizedTerritoryRunners : runners;
 
   const toPodiumRunner = (item: any | undefined, fallbackRank: number): PodiumRunner | undefined => {
     if (!item) return undefined;
@@ -119,11 +123,13 @@ export const LeaderboardScreen: React.FC<Props> = () => {
     const isCurrent = Boolean(currentUserId && String(item.userId) === String(currentUserId));
 
     if (activeTab === 'territory') {
-      const sectorsCount = typeof item.territoriesCount === 'number' ? item.territoriesCount : 0;
-      const areaLabel =
-        typeof item.areaKm2 === 'number' && item.areaKm2 > 0
-          ? formatTerritoryArea(item.areaKm2)
-          : `${sectorsCount} ${sectorsCount === 1 ? 'Territory' : 'Territories'}`;
+      const zonesCount =
+        typeof item.zonesCount === 'number' && item.zonesCount > 0
+          ? item.zonesCount
+          : typeof item.territoriesCount === 'number'
+            ? item.territoriesCount
+            : 1;
+      const areaLabel = formatTerritoryArea(item.areaKm2);
       const score = typeof item.dominanceScore === 'number' ? item.dominanceScore : 0;
       return {
         rank: item.rank || fallbackRank,
@@ -131,10 +137,10 @@ export const LeaderboardScreen: React.FC<Props> = () => {
         initials: getInitialsFromName(displayName),
         avatarUrl: item.avatarUrl,
         gender: item.gender,
-        sectorsOrRuns: areaLabel,
-        scoreOrDist: `${score.toLocaleString()} XP`,
+        sectorsOrRuns: `${zonesCount} ${zonesCount === 1 ? 'Zone' : 'Zones'}`,
+        scoreOrDist: areaLabel,
         isCurrentUser: isCurrent,
-        scoreNumber: score,
+        scoreNumber: typeof item.areaKm2 === 'number' ? item.areaKm2 : 0,
       };
     }
 
@@ -161,7 +167,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
 
   const currentUserTerritory =
     activeTab === 'territory' && currentUserId
-      ? territoryRunners.find((t) => String(t.userId) === String(currentUserId))
+      ? normalizedTerritoryRunners.find((t) => String(t.userId) === String(currentUserId))
       : undefined;
 
   const currentUserDistance =
@@ -307,14 +313,14 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                     gender={podium.second?.gender}
                     size={62}
                     tone="gold"
-                    badgeText={podium.second ? '#2' : undefined}
+                    badgeText={podium.second ? `#${podium.second.rank}` : undefined}
                     badgeColor="#CBD5E1"
                   />
                   <Text style={styles.podiumName} numberOfLines={1}>
                     {podium.second ? podium.second.name : 'Unclaimed'}
                   </Text>
                   <Text style={styles.podiumMetric} numberOfLines={1}>
-                    {podium.second ? `#2 • ${podium.second.scoreOrDist}` : 'Open slot'}
+                    {podium.second ? `#${podium.second.rank} • ${podium.second.scoreOrDist}` : 'Open slot'}
                   </Text>
                   <Text style={styles.podiumSub} numberOfLines={1}>
                     {podium.second ? podium.second.sectorsOrRuns : '--'}
@@ -330,14 +336,14 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                     size={78}
                     tone="gold"
                     showCrown
-                    badgeText="#1"
+                    badgeText={podium.first ? `#${podium.first.rank}` : '#1'}
                     badgeColor={colors.gold}
                   />
                   <Text style={[styles.podiumName, styles.podiumNameFirst]} numberOfLines={1}>
                     {podium.first?.name}
                   </Text>
                   <Text style={[styles.podiumMetric, styles.podiumMetricFirst]} numberOfLines={1}>
-                    #1 • {podium.first?.scoreOrDist}
+                    #{podium.first?.rank || 1} • {podium.first?.scoreOrDist}
                   </Text>
                   <Text style={styles.podiumSub} numberOfLines={1}>
                     {podium.first?.sectorsOrRuns}
@@ -352,14 +358,14 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                     gender={podium.third?.gender}
                     size={62}
                     tone="gold"
-                    badgeText={podium.third ? '#3' : undefined}
+                    badgeText={podium.third ? `#${podium.third.rank}` : undefined}
                     badgeColor="#FB923C"
                   />
                   <Text style={styles.podiumName} numberOfLines={1}>
                     {podium.third ? podium.third.name : 'Unclaimed'}
                   </Text>
                   <Text style={styles.podiumMetric} numberOfLines={1}>
-                    {podium.third ? `#3 • ${podium.third.scoreOrDist}` : 'Open slot'}
+                    {podium.third ? `#${podium.third.rank} • ${podium.third.scoreOrDist}` : 'Open slot'}
                   </Text>
                   <Text style={styles.podiumSub} numberOfLines={1}>
                     {podium.third ? podium.third.sectorsOrRuns : '--'}
@@ -394,14 +400,15 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                         {activeTab === 'territory'
                           ? currentUserTerritory
                             ? `${
-                                typeof currentUserTerritory.areaKm2 === 'number' &&
-                                currentUserTerritory.areaKm2 > 0
-                                  ? formatTerritoryArea(currentUserTerritory.areaKm2)
-                                  : `${currentUserTerritory.territoriesCount} Held`
+                                (currentUserTerritory.zonesCount || currentUserTerritory.territoriesCount || 1)
+                              } ${
+                                (currentUserTerritory.zonesCount || currentUserTerritory.territoriesCount || 1) === 1
+                                  ? 'Zone'
+                                  : 'Zones'
                               } • ${currentUserTerritory.dominanceScore.toLocaleString()} XP`
                             : user.privacySettings?.showInLeaderboards === false
                               ? 'Hidden in privacy settings'
-                              : '0 Held • 0 Dominance XP'
+                              : 'No captured territory yet'
                           : currentUserDistance
                             ? `${currentUserDistance.runsCount} ${
                                 currentUserDistance.runsCount === 1 ? 'Run' : 'Runs'
@@ -414,13 +421,15 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                   </View>
                   <Text style={styles.currentUserScore}>
                     {activeTab === 'territory'
-                      ? `${(currentUserTerritory?.dominanceScore ?? 0).toLocaleString()} XP`
+                      ? currentUserTerritory
+                        ? formatTerritoryArea(currentUserTerritory.areaKm2)
+                        : '0.00 km²'
                       : `${(currentUserDistance?.totalDistanceKm ?? 0).toFixed(2)} km`}
                   </Text>
                 </GlowingCard>
               )}
 
-              {/* D. Remaining Rankings List (#4 and beyond) */}
+              {/* D. Remaining Rankings List (complete scrollable list below podium) */}
               {activeList.length > 3 && (
                 <View style={styles.runnerList}>
                   {activeList.slice(3).map((item: any, idx) => {
@@ -430,15 +439,12 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                     );
                     const scoreStr =
                       activeTab === 'territory'
-                        ? `${(item.dominanceScore || 0).toLocaleString()} XP`
+                        ? formatTerritoryArea(item.areaKm2)
                         : `${(item.totalDistanceKm ?? 0).toFixed(2)} km`;
+                    const zonesCount = item.zonesCount || item.territoriesCount || 0;
                     const metaStr =
                       activeTab === 'territory'
-                        ? `${
-                            typeof item.areaKm2 === 'number' && item.areaKm2 > 0
-                              ? formatTerritoryArea(item.areaKm2)
-                              : `${item.territoriesCount || 0} Territory`
-                          } • ${(item.totalDefenses || 0).toLocaleString()} Runs`
+                        ? `${zonesCount} ${zonesCount === 1 ? 'Zone' : 'Zones'} • ${(item.dominanceScore || 0).toLocaleString()} XP`
                         : `${item.runsCount || 0} ${
                             (item.runsCount || 0) === 1 ? 'Run' : 'Runs'
                           }`;

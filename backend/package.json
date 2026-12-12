@@ -14,6 +14,7 @@
     "test": "node dist/test-auth.js && node dist/test-api-http.js",
     "test:unit": "node tests/test-gps-territory.js",
     "test:events": "node dist/test-events-gamification.js",
+    "test:territory": "node dist/test-territory-leaderboard.js",
     "setup:admin": "tsx src/scripts/promoteAdmin.ts"
   },
   "dependencies": {

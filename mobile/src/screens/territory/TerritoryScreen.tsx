@@ -23,6 +23,7 @@ import {
   EnrichedTerritoryRecord,
   buildOpponentPaletteMap,
   calculateTerritoryAreaKm2,
+  clusterTerritoriesByProximity,
   formatRemainingOwnership,
   formatRunDistanceKm,
   formatTerritoryArea,
@@ -64,9 +65,30 @@ export const TerritoryScreen: React.FC = () => {
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [activeClusterIdx, setActiveClusterIdx] = useState(0);
 
   const authUserId = user?.id || user?._id;
   const currentUserId = resolvedUserId || authUserId;
+  const clusters = React.useMemo(
+    () => clusterTerritoriesByProximity(territories, currentUserId),
+    [territories, currentUserId]
+  );
+
+  const handleCycleCluster = useCallback(() => {
+    if (clusters.length === 0) return;
+    const nextIdx = (activeClusterIdx + 1) % clusters.length;
+    setActiveClusterIdx(nextIdx);
+    mapRef.current?.fitTerritories(clusters[nextIdx].territories);
+  }, [clusters, activeClusterIdx]);
+
+  const handleFitActiveCluster = useCallback(() => {
+    if (clusters.length === 0) {
+      mapRef.current?.fitTerritories(territories);
+      return;
+    }
+    const cur = clusters[activeClusterIdx % clusters.length];
+    mapRef.current?.fitTerritories(cur.territories);
+  }, [clusters, activeClusterIdx, territories]);
 
   const loadTerritoryData = useCallback(async () => {
     const seq = ++fetchSeqRef.current;
@@ -148,6 +170,9 @@ export const TerritoryScreen: React.FC = () => {
               item.ownerGender ||
               (activeUid && String(item.ownerId) === activeUid ? user?.gender : undefined);
             const rawRank =
+              (ownerPlayer && typeof ownerPlayer.territoryRank === 'number'
+                ? `#${ownerPlayer.territoryRank}`
+                : undefined) ||
               (ownerPlayer && typeof ownerPlayer.rank === 'number' ? `#${ownerPlayer.rank}` : undefined) ||
               item.ownerRank ||
               (item as any).rank;
@@ -426,6 +451,61 @@ export const TerritoryScreen: React.FC = () => {
             onSelectTerritory={setSelectedTerritory}
           />
 
+          {/* Compact Battle Zone & Interactive Zoom Controls */}
+          {!isLoading && !error && territories.length > 0 && !selectedTerritory ? (
+            <>
+              {clusters.length > 0 && (
+                <TouchableOpacity
+                  style={styles.zoneChip}
+                  onPress={clusters.length > 1 ? handleCycleCluster : handleFitActiveCluster}
+                  activeOpacity={0.85}
+                  accessibilityLabel={
+                    clusters.length > 1 ? 'Switch territory battle zone' : 'Center territory zone'
+                  }
+                >
+                  <Ionicons name="navigate-circle" size={16} color={colors.neonCyan} />
+                  <Text style={styles.zoneChipText} numberOfLines={1}>
+                    {clusters.length > 1
+                      ? `Zone ${(activeClusterIdx % clusters.length) + 1}/${clusters.length}: ${
+                          clusters[activeClusterIdx % clusters.length].label
+                        }`
+                      : clusters[0].label}
+                  </Text>
+                  {clusters.length > 1 && (
+                    <Ionicons name="chevron-forward" size={14} color={colors.textSecondary} />
+                  )}
+                </TouchableOpacity>
+              )}
+
+              <View style={styles.mapControlsCol}>
+                <TouchableOpacity
+                  style={styles.mapCtrlBtn}
+                  onPress={() => mapRef.current?.zoomIn()}
+                  activeOpacity={0.8}
+                  accessibilityLabel="Zoom in"
+                >
+                  <Ionicons name="add" size={18} color="#FFFFFF" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.mapCtrlBtn}
+                  onPress={() => mapRef.current?.zoomOut()}
+                  activeOpacity={0.8}
+                  accessibilityLabel="Zoom out"
+                >
+                  <Ionicons name="remove" size={18} color="#FFFFFF" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.mapCtrlBtn}
+                  onPress={handleFitActiveCluster}
+                  activeOpacity={0.8}
+                  accessibilityLabel="Fit active territory zone"
+                >
+                  <Ionicons name="scan-outline" size={17} color={colors.neonCyan} />
+                </TouchableOpacity>
+              </View>
+            </>
+          ) : null}
+
           {/* Connection / Auth Error State */}
           {!isLoading && error ? (
             <View style={styles.overlayBanner}>
@@ -497,6 +577,47 @@ const styles = StyleSheet.create({
     position: 'relative',
     overflow: 'hidden',
     backgroundColor: colors.background,
+  },
+  zoneChip: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    maxWidth: '72%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(11, 18, 40, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(39, 232, 255, 0.4)',
+    borderRadius: 18,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    zIndex: 18,
+    ...shadows.md,
+  },
+  zoneChipText: {
+    color: '#F1F5F9',
+    fontSize: 11.5,
+    fontWeight: '800',
+    flexShrink: 1,
+  },
+  mapControlsCol: {
+    position: 'absolute',
+    right: 12,
+    bottom: 18,
+    gap: 8,
+    zIndex: 18,
+  },
+  mapCtrlBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(11, 18, 40, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(148, 163, 184, 0.35)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    ...shadows.md,
   },
   overlayBanner: {
     position: 'absolute',

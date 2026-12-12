@@ -15,8 +15,10 @@ import {
 import { colors, shadows } from '../../theme/colors';
 import { TerritoryRecord } from '../../services/api';
 import {
+  DEFAULT_TERRITORY_CLUSTER_GAP_KM,
   EnrichedTerritoryRecord,
   TerritoryDisplayLayout,
+  buildClusterFrameCoordinates,
   buildOpponentPaletteMap,
   calculateTerritoryAreaKm2,
   clusterTerritoriesByProximity,
@@ -302,6 +304,14 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
             padding: 1px 6px;
             font-size: 9px;
           }
+          @media (forced-colors: active) {
+            .rw-avatar-ring,
+            .rw-label-pill {
+              border-color: CanvasText !important;
+              background: Canvas !important;
+              color: CanvasText !important;
+            }
+          }
           .rw-unclaimed-pill {
             display: flex;
             flex-direction: column;
@@ -383,7 +393,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
         ownedTerritories[0]?.center.latitude ?? currentLocation?.latitude ?? 20.5937;
       const initialLng =
         ownedTerritories[0]?.center.longitude ?? currentLocation?.longitude ?? 78.9629;
-      const initialZoom = ownedTerritories.length > 0 ? 18 : 5;
+      const initialZoom = ownedTerritories.length > 0 ? 16 : 5;
 
       const map = L.map(containerRef.current, {
         center: [initialLat, initialLng],
@@ -470,35 +480,20 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
         if (!L || !leafletMapRef.current || list.length === 0) return;
         leafletMapRef.current.invalidateSize({ pan: true, animate: false });
 
-        // Include separated display polygon vertices so adjacent territories frame cleanly without clipping
-        const allPts: [number, number][] = [];
-        list.forEach((t) => {
-          const layout = layoutByKey.get(String(t._id || t.cellId));
-          const ctr = layout?.displayCenter || t.center;
-          const nearbyParts = (layout?.displayPolygons || []).filter((part) => {
-            if (!part.coordinates.length || !ctr) return true;
-            return haversineDistanceKm(ctr, part.coordinates[0]) <= 15;
-          });
-          const ptsList = nearbyParts.length > 0
-            ? nearbyParts.flatMap((part) => part.coordinates)
-            : layout?.displayPolygon?.length
-              ? layout.displayPolygon
-              : t.boundary;
-
-          if (Array.isArray(ptsList) && ptsList.length >= 3) {
-            ptsList.forEach((b) => allPts.push([b.latitude, b.longitude]));
-          } else if (ctr) {
-            allPts.push([ctr.latitude, ctr.longitude]);
-          }
-        });
+        const framePoints = buildClusterFrameCoordinates(
+          list,
+          layoutByKey,
+          DEFAULT_TERRITORY_CLUSTER_GAP_KM
+        );
+        const allPts: [number, number][] = framePoints.map((p) => [p.latitude, p.longitude]);
 
         if (allPts.length === 0) return;
         if (allPts.length === 1) {
-          leafletMapRef.current.flyTo(allPts[0], 18, { duration: 0.45 });
+          leafletMapRef.current.flyTo(allPts[0], 17.2, { duration: 0.45 });
         } else {
           leafletMapRef.current.fitBounds(L.latLngBounds(allPts), {
-            padding: [68, 68],
-            maxZoom: 18.8,
+            padding: [74, 74],
+            maxZoom: 17.8,
           });
         }
       },
@@ -508,7 +503,11 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
     const fitTerritories = useCallback(
       (list: TerritoryRecord[]) => {
         if (list.length === 0) return;
-        const clusters = clusterTerritoriesByProximity(list, currentUserId, 45);
+        const clusters = clusterTerritoriesByProximity(
+          list,
+          currentUserId,
+          DEFAULT_TERRITORY_CLUSTER_GAP_KM
+        );
         if (clusters.length === 0) return;
 
         const targetCluster = clusters[clusterCursorRef.current % clusters.length];
@@ -526,15 +525,19 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
       invalidateSize,
     }));
 
-    // Auto-frame owned registered-user territories cleanly without requiring manual map controls
+    // Auto-frame owned registered-user territories cleanly at readable street/neighborhood zoom
     useEffect(() => {
       if (!isLeafletReady || !leafletMapRef.current) return;
       if (ownedTerritories.length > 0 && !hasCenteredRef.current) {
         hasCenteredRef.current = true;
-        const clusters = clusterTerritoriesByProximity(ownedTerritories, currentUserId, 45);
+        const clusters = clusterTerritoriesByProximity(
+          ownedTerritories,
+          currentUserId,
+          DEFAULT_TERRITORY_CLUSTER_GAP_KM
+        );
         if (currentLocation && clusters.length > 0) {
           const nearbyCluster = clusters.find(
-            (c) => haversineDistanceKm(currentLocation, c.center) <= 35
+            (c) => haversineDistanceKm(currentLocation, c.center) <= 25
           );
           if (nearbyCluster) {
             fitClusterBounds(nearbyCluster.territories);
@@ -627,6 +630,28 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
           typeof pinCoord.latitude === 'number' &&
           typeof pinCoord.longitude === 'number'
         ) {
+          if (
+            !compact &&
+            layout.isDisplaced &&
+            t.center &&
+            typeof t.center.latitude === 'number' &&
+            typeof t.center.longitude === 'number'
+          ) {
+            L.polyline(
+              [
+                [t.center.latitude, t.center.longitude],
+                [pinCoord.latitude, pinCoord.longitude],
+              ],
+              {
+                color: theme.strokeColor,
+                weight: 1.5,
+                dashArray: '4 4',
+                opacity: 0.78,
+                interactive: false,
+              }
+            ).addTo(polygonsLayerRef.current);
+          }
+
           const markerHtml = buildTerritoryMarkerHtml({
             territory: t,
             isMine,

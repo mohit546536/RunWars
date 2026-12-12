@@ -1,4 +1,4 @@
-import { ActivityRecord, TerritoryRecord } from '../services/api';
+import type { ActivityRecord, TerritoryRecord } from '../services/api';
 
 export type TerritoryOwnershipCategory = 'mine' | 'opponent' | 'unclaimed' | 'contested';
 
@@ -26,6 +26,71 @@ export interface TerritoryCluster {
   hasMine: boolean;
   ownedCount: number;
   center: { latitude: number; longitude: number };
+}
+
+export const DEFAULT_TERRITORY_CLUSTER_GAP_KM = 3.5;
+export const MIN_CLUSTER_CAMERA_SPAN_DEG = 0.0022;
+export const TERRITORY_AREA_COMPARISON_DECIMALS = 6;
+
+export interface TerritoryLeaderboardRankable {
+  rank?: number;
+  userId: string;
+  areaKm2?: number | null;
+  dominanceScore?: number;
+  territoriesCount?: number;
+}
+
+export function normalizeComparableTerritoryAreaKm2(areaKm2: unknown): number {
+  if (typeof areaKm2 !== 'number' || !Number.isFinite(areaKm2) || areaKm2 <= 0) {
+    return 0;
+  }
+  return Number(areaKm2.toFixed(TERRITORY_AREA_COMPARISON_DECIMALS));
+}
+
+/**
+ * Ensures territory leaderboard entries contain unique eligible owners with positive numeric area,
+ * sorted strictly descending by captured territory area (km²), using competition ranking (1, 2, 2, 4).
+ */
+export function sortAndRankTerritoryLeaderboard<T extends TerritoryLeaderboardRankable>(
+  entries: T[]
+): Array<T & { rank: number; areaKm2: number }> {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+
+  const deduped = new Map<string, T & { areaKm2: number }>();
+  for (const item of entries) {
+    if (!item || !item.userId) continue;
+    const uid = String(item.userId);
+    const compArea = normalizeComparableTerritoryAreaKm2(item.areaKm2);
+    if (compArea <= 0) continue;
+
+    const existing = deduped.get(uid);
+    if (!existing) {
+      deduped.set(uid, { ...item, userId: uid, areaKm2: compArea });
+    } else if (compArea > existing.areaKm2) {
+      deduped.set(uid, { ...item, userId: uid, areaKm2: compArea });
+    }
+  }
+
+  const sorted = Array.from(deduped.values()).sort((a, b) => {
+    if (b.areaKm2 !== a.areaKm2) return b.areaKm2 - a.areaKm2;
+    const scoreDiff = Number(b.dominanceScore || 0) - Number(a.dominanceScore || 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    return String(a.userId).localeCompare(String(b.userId));
+  });
+
+  let prevArea: number | null = null;
+  let currentRank = 0;
+
+  return sorted.map((entry, idx) => {
+    if (prevArea === null || entry.areaKm2 < prevArea) {
+      currentRank = idx + 1;
+      prevArea = entry.areaKm2;
+    }
+    return {
+      ...entry,
+      rank: currentRank,
+    };
+  });
 }
 
 export interface TerritoryPolygonPart {
@@ -223,18 +288,52 @@ export function getTerritoryVisualTheme(
   }
 }
 
+function isPointInLatLngPolygon(
+  point: { latitude: number; longitude: number },
+  ring: { latitude: number; longitude: number }[]
+): boolean {
+  if (!ring || ring.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i].longitude;
+    const yi = ring[i].latitude;
+    const xj = ring[j].longitude;
+    const yj = ring[j].latitude;
+    const intersect =
+      yi > point.latitude !== yj > point.latitude &&
+      point.longitude < ((xj - xi) * (point.latitude - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
 function deduplicateClosedRing(
   boundary: { latitude: number; longitude: number }[]
 ): { latitude: number; longitude: number }[] {
   if (!Array.isArray(boundary) || boundary.length === 0) return [];
-  const valid = boundary.filter(
-    (p) =>
-      p &&
-      typeof p.latitude === 'number' &&
-      typeof p.longitude === 'number' &&
-      Number.isFinite(p.latitude) &&
-      Number.isFinite(p.longitude)
-  );
+  const valid: { latitude: number; longitude: number }[] = [];
+  for (const p of boundary) {
+    if (
+      !p ||
+      typeof p.latitude !== 'number' ||
+      typeof p.longitude !== 'number' ||
+      !Number.isFinite(p.latitude) ||
+      !Number.isFinite(p.longitude)
+    ) {
+      continue;
+    }
+    const prev = valid[valid.length - 1];
+    if (
+      !prev ||
+      Math.abs(prev.latitude - p.latitude) >= 1e-7 ||
+      Math.abs(prev.longitude - p.longitude) >= 1e-7
+    ) {
+      valid.push({
+        latitude: Number(p.latitude.toFixed(7)),
+        longitude: Number(p.longitude.toFixed(7)),
+      });
+    }
+  }
   if (valid.length <= 1) return valid;
   const first = valid[0];
   const last = valid[valid.length - 1];
@@ -455,74 +554,106 @@ export function computeDisplayPinCoordinates(
       Number.isFinite(t.center.latitude) &&
       Number.isFinite(t.center.longitude)
   );
+  if (valid.length === 0) return result;
 
-  // Order deterministically: current user first, then others by _id
-  const ordered = [...valid].sort((a, b) => {
-    const aMine = currentUserId && String(a.ownerId) === String(currentUserId) ? 0 : 1;
-    const bMine = currentUserId && String(b.ownerId) === String(currentUserId) ? 0 : 1;
-    if (aMine !== bMine) return aMine - bMine;
-    return String(a._id).localeCompare(String(b._id));
-  });
-
-  // Anisotropic clearance because player avatar + horizontal km² label pill are wider than tall
-  const MIN_LAT_SEP = 0.00024;
-  const MIN_LNG_SEP = 0.00042;
-
-  const overlapsPlaced = (pt: { latitude: number; longitude: number }) => {
-    for (const placed of result.values()) {
-      const normLat = (placed.latitude - pt.latitude) / MIN_LAT_SEP;
-      const normLng = (placed.longitude - pt.longitude) / MIN_LNG_SEP;
-      if (Math.hypot(normLat, normLng) < 1.0) {
-        return true;
-      }
-    }
-    return false;
-  };
-
-  for (const t of ordered) {
-    const id = String(t._id || t.cellId);
-    const base = { latitude: t.center.latitude, longitude: t.center.longitude };
-
-    if (!overlapsPlaced(base)) {
-      result.set(id, base);
-      continue;
-    }
-
-    const candidates: { latitude: number; longitude: number }[] = [];
-    if (Array.isArray(t.boundary) && t.boundary.length >= 3) {
-      for (const pt of t.boundary) {
-        candidates.push({
-          latitude: base.latitude + (pt.latitude - base.latitude) * 0.65,
-          longitude: base.longitude + (pt.longitude - base.longitude) * 0.65,
-        });
-      }
-    }
-    const latStep = 0.00018;
-    const lngStep = 0.00022;
-    candidates.push(
-      { latitude: base.latitude + latStep, longitude: base.longitude - lngStep * 0.5 },
-      { latitude: base.latitude - latStep, longitude: base.longitude + lngStep * 0.5 },
-      { latitude: base.latitude + latStep * 0.8, longitude: base.longitude + lngStep },
-      { latitude: base.latitude - latStep * 0.8, longitude: base.longitude - lngStep }
+  // Partition into local neighborhood groups so pins compete cleanly inside the same viewport scale
+  const groups: TerritoryRecord[][] = [];
+  for (const t of valid) {
+    const group = groups.find((g) =>
+      g.some((m) => haversineDistanceKm(m.center, t.center) <= DEFAULT_TERRITORY_CLUSTER_GAP_KM)
     );
+    if (group) group.push(t);
+    else groups.push([t]);
+  }
 
-    let best = candidates[0];
-    let bestMinDist = -1;
-    for (const cand of candidates) {
-      let minDist = Infinity;
-      for (const placed of result.values()) {
+  for (const group of groups) {
+    const lats = group.map((g) => g.center.latitude);
+    const lngs = group.map((g) => g.center.longitude);
+    const viewSpanLat = Math.max(Math.max(...lats) - Math.min(...lats), MIN_CLUSTER_CAMERA_SPAN_DEG);
+    const viewSpanLng = Math.max(Math.max(...lngs) - Math.min(...lngs), MIN_CLUSTER_CAMERA_SPAN_DEG);
+
+    // Marker + pill badge spans ~18% height / ~28% width at framed cluster zoom
+    const minLatSep = Math.min(0.0018, Math.max(0.00042, viewSpanLat * 0.18));
+    const minLngSep = Math.min(0.0026, Math.max(0.00068, viewSpanLng * 0.30));
+
+    // Current user first, then larger territory owners first so biggest zones stay centered
+    const ordered = [...group].sort((a, b) => {
+      const aMine = currentUserId && String(a.ownerId) === String(currentUserId) ? 0 : 1;
+      const bMine = currentUserId && String(b.ownerId) === String(currentUserId) ? 0 : 1;
+      if (aMine !== bMine) return aMine - bMine;
+      const areaDiff = Number(b.areaKm2 || 0) - Number(a.areaKm2 || 0);
+      if (Math.abs(areaDiff) > 1e-7) return areaDiff;
+      return String(a._id).localeCompare(String(b._id));
+    });
+
+    const placedInGroup: { latitude: number; longitude: number }[] = [];
+    const minNormalizedClearance = (pt: { latitude: number; longitude: number }) => {
+      let minNorm = Infinity;
+      for (const placed of placedInGroup) {
         const d = Math.hypot(
-          (cand.latitude - placed.latitude) / MIN_LAT_SEP,
-          (cand.longitude - placed.longitude) / MIN_LNG_SEP
+          (pt.latitude - placed.latitude) / minLatSep,
+          (pt.longitude - placed.longitude) / minLngSep
         );
-        if (d < minDist) minDist = d;
+        if (d < minNorm) minNorm = d;
       }
-      if (minDist > bestMinDist) {
-        bestMinDist = minDist;
-        best = cand;
+      return minNorm;
+    };
+
+    for (const t of ordered) {
+      const id = String(t._id || t.cellId);
+      const base = { latitude: t.center.latitude, longitude: t.center.longitude };
+
+      if (minNormalizedClearance(base) >= 1.0) {
+        placedInGroup.push(base);
+        result.set(id, base);
+        continue;
       }
+
+      const candidates: { latitude: number; longitude: number }[] = [];
+      if (Array.isArray(t.boundary) && t.boundary.length >= 3) {
+        for (const pt of t.boundary) {
+          candidates.push({
+            latitude: base.latitude + (pt.latitude - base.latitude) * 0.72,
+            longitude: base.longitude + (pt.longitude - base.longitude) * 0.72,
+          });
+        }
+      }
+
+      const ringMultipliers = [1.05, 1.35, 1.75, 2.2];
+      const angles = 12;
+      for (const mult of ringMultipliers) {
+        for (let a = 0; a < angles; a++) {
+          const theta = (a * 2 * Math.PI) / angles;
+          candidates.push({
+            latitude: base.latitude + Math.sin(theta) * minLatSep * mult,
+            longitude: base.longitude + Math.cos(theta) * minLngSep * mult,
+          });
+        }
+      }
+
+      // Prefer the closest candidate to the owner's polygon anchor that completely clears existing pins
+      let bestClear: { latitude: number; longitude: number } | null = null;
+      let bestClearDistDeg = Infinity;
+      let fallback = candidates[0] || base;
+      let fallbackClearance = -1;
+
+      for (const cand of candidates) {
+        const clearance = minNormalizedClearance(cand);
+        const distFromBase = Math.hypot(cand.latitude - base.latitude, cand.longitude - base.longitude);
+        if (clearance >= 1.0 && distFromBase < bestClearDistDeg) {
+          bestClear = cand;
+          bestClearDistDeg = distFromBase;
+        }
+        if (clearance > fallbackClearance) {
+          fallbackClearance = clearance;
+          fallback = cand;
+        }
+      }
+
+      const chosen = bestClear || fallback;
+      placedInGroup.push(chosen);
+      result.set(id, chosen);
     }
-    result.set(id, best);
   }
 
   return result;
@@ -581,42 +712,62 @@ function applySmoothPolygonRing(
     return [];
   }
 
-  // Smooth corner transitions subtly while preserving true MultiPolygon boundaries & carved borders
-  let current = uniquePoints;
-  for (let pass = 0; pass < 1; pass++) {
-    const next: { latitude: number; longitude: number }[] = [];
-    for (let i = 0; i < current.length; i++) {
-      const p0 = current[i];
-      const p1 = current[(i + 1) % current.length];
-      next.push({
-        latitude: Number((0.75 * p0.latitude + 0.25 * p1.latitude).toFixed(6)),
-        longitude: Number((0.75 * p0.longitude + 0.25 * p1.longitude).toFixed(6)),
-      });
-      next.push({
-        latitude: Number((0.25 * p0.latitude + 0.75 * p1.latitude).toFixed(6)),
-        longitude: Number((0.25 * p0.longitude + 0.75 * p1.longitude).toFixed(6)),
-      });
-    }
-    current = next;
+  // Avoid distorting ultra-dense or concave carved borders
+  if (uniquePoints.length > 36) {
+    return uniquePoints;
+  }
+
+  // Gentle corner feathering preserving ~95% true GPS vertices and 7-decimal (~1cm) precision
+  const next: { latitude: number; longitude: number }[] = [];
+  for (let i = 0; i < uniquePoints.length; i++) {
+    const p0 = uniquePoints[i];
+    const p1 = uniquePoints[(i + 1) % uniquePoints.length];
+    next.push({
+      latitude: Number((0.84 * p0.latitude + 0.16 * p1.latitude).toFixed(7)),
+      longitude: Number((0.84 * p0.longitude + 0.16 * p1.longitude).toFixed(7)),
+    });
+    next.push({
+      latitude: Number((0.16 * p0.latitude + 0.84 * p1.latitude).toFixed(7)),
+      longitude: Number((0.16 * p0.longitude + 0.84 * p1.longitude).toFixed(7)),
+    });
   }
 
   void seedStr;
-  return current;
+  return deduplicateClosedRing(next);
 }
 
 /**
- * Converts all MultiPolygon parts of a logical territory into smoothed renderable polygon rings.
+ * Converts all MultiPolygon parts of a logical territory into Android/Web-safe polygon rings.
+ * When interior holes are present (from rival territory conquest), preserves exact un-shrunk vertices
+ * and filters holes strictly inside the outer ring so Google Maps Android renders them cleanly.
  */
 export function toOrganicPolygonParts(territory: TerritoryRecord): TerritoryPolygonPart[] {
   const parts = getTerritoryPolygonParts(territory);
   const seed = String(territory.cellId || territory._id || 'rw');
   return parts
-    .map((part, idx) => ({
-      coordinates: applySmoothPolygonRing(part.coordinates, `${seed}_${idx}`),
-      holes: part.holes
-        .map((h, hIdx) => applySmoothPolygonRing(h, `${seed}_${idx}_h_${hIdx}`))
-        .filter((h) => h.length >= 3),
-    }))
+    .map((part, idx) => {
+      const cleanOuter = deduplicateClosedRing(part.coordinates);
+      if (cleanOuter.length < 3) {
+        return { coordinates: [], holes: [] };
+      }
+
+      const validHoles = part.holes
+        .map((h) => deduplicateClosedRing(h))
+        .filter((h) => h.length >= 3 && h.every((pt) => isPointInLatLngPolygon(pt, cleanOuter)));
+
+      if (validHoles.length > 0) {
+        // Keep exact carved vertices so holes and rival borders remain strictly non-overlapping
+        return {
+          coordinates: cleanOuter,
+          holes: validHoles,
+        };
+      }
+
+      return {
+        coordinates: applySmoothPolygonRing(cleanOuter, `${seed}_${idx}`),
+        holes: [],
+      };
+    })
     .filter((part) => part.coordinates.length >= 3);
 }
 
@@ -659,13 +810,13 @@ export function haversineDistanceKm(
 }
 
 /**
- * Groups geographical territories into distinct city/district clusters (<= maxGapKm)
- * so cross-city datasets (e.g. Pune + Delhi) never zoom out to an unreadable continental scale.
+ * Groups geographical territories into distinct neighborhood/district clusters (<= maxGapKm)
+ * so cross-city or multi-zone datasets frame readable street-level territory polygons.
  */
 export function clusterTerritoriesByProximity(
   territories: EnrichedTerritoryRecord[],
   currentUserId?: string,
-  maxGapKm = 45
+  maxGapKm = DEFAULT_TERRITORY_CLUSTER_GAP_KM
 ): TerritoryCluster[] {
   const valid = territories.filter(
     (t) =>
@@ -679,17 +830,23 @@ export function clusterTerritoriesByProximity(
 
   const groups: EnrichedTerritoryRecord[][] = [];
   for (const t of valid) {
-    let matchedGroup: EnrichedTerritoryRecord[] | null = null;
-    for (const g of groups) {
-      if (haversineDistanceKm(g[0].center, t.center) <= maxGapKm) {
-        matchedGroup = g;
-        break;
+    const matchingIndices: number[] = [];
+    for (let gi = 0; gi < groups.length; gi++) {
+      if (groups[gi].some((member) => haversineDistanceKm(member.center, t.center) <= maxGapKm)) {
+        matchingIndices.push(gi);
       }
     }
-    if (matchedGroup) {
-      matchedGroup.push(t);
-    } else {
+    if (matchingIndices.length === 0) {
       groups.push([t]);
+    } else {
+      const targetIdx = matchingIndices[0];
+      groups[targetIdx].push(t);
+      // Merge any bridged groups into targetIdx from right to left
+      for (let k = matchingIndices.length - 1; k >= 1; k--) {
+        const mergeIdx = matchingIndices[k];
+        groups[targetIdx].push(...groups[mergeIdx]);
+        groups.splice(mergeIdx, 1);
+      }
     }
   }
 
@@ -716,12 +873,81 @@ export function clusterTerritoriesByProximity(
     };
   });
 
-  // Prioritize: user-owned cluster -> opponent-owned clusters -> unclaimed clusters
+  // Prioritize: user-owned cluster -> largest cluster/area -> deterministic order
   return clusters.sort((a, b) => {
     if (a.hasMine !== b.hasMine) return a.hasMine ? -1 : 1;
     if (a.ownedCount !== b.ownedCount) return b.ownedCount - a.ownedCount;
+    const aArea = a.territories.reduce((s, t) => s + (t.areaKm2 || 0), 0);
+    const bArea = b.territories.reduce((s, t) => s + (t.areaKm2 || 0), 0);
+    if (bArea !== aArea) return bArea - aArea;
     return b.territories.length - a.territories.length;
   });
+}
+
+/**
+ * Collects framing coordinates for a cluster while padding tight street clusters to a minimum readable
+ * angular span so polygons and collision-separated avatar pins remain visible without over-zooming.
+ */
+export function buildClusterFrameCoordinates(
+  clusterList: TerritoryRecord[],
+  layoutByKey: Map<string, TerritoryDisplayLayout>,
+  maxIslandRadiusKm = DEFAULT_TERRITORY_CLUSTER_GAP_KM
+): { latitude: number; longitude: number }[] {
+  const allPoints: { latitude: number; longitude: number }[] = [];
+
+  for (const t of clusterList) {
+    const layout = layoutByKey.get(String(t._id || t.cellId));
+    const ctr = layout?.displayCenter || t.center;
+    if (ctr && typeof ctr.latitude === 'number' && typeof ctr.longitude === 'number') {
+      allPoints.push({ latitude: ctr.latitude, longitude: ctr.longitude });
+    }
+
+    const nearbyParts = (layout?.displayPolygons || []).filter((part) => {
+      if (!part.coordinates.length || !ctr) return true;
+      return haversineDistanceKm(ctr, part.coordinates[0]) <= maxIslandRadiusKm;
+    });
+    const ptsList =
+      nearbyParts.length > 0
+        ? nearbyParts.flatMap((part) => part.coordinates)
+        : layout?.displayPolygon?.length
+          ? layout.displayPolygon
+          : t.boundary;
+
+    if (Array.isArray(ptsList)) {
+      for (const p of ptsList) {
+        if (
+          p &&
+          typeof p.latitude === 'number' &&
+          typeof p.longitude === 'number' &&
+          Number.isFinite(p.latitude) &&
+          Number.isFinite(p.longitude)
+        ) {
+          allPoints.push({ latitude: p.latitude, longitude: p.longitude });
+        }
+      }
+    }
+  }
+
+  if (allPoints.length === 0) return [];
+
+  const lats = allPoints.map((p) => p.latitude);
+  const lngs = allPoints.map((p) => p.longitude);
+  const minLat = Math.min(...lats);
+  const maxLat = Math.max(...lats);
+  const minLng = Math.min(...lngs);
+  const maxLng = Math.max(...lngs);
+  const midLat = (minLat + maxLat) / 2;
+  const midLng = (minLng + maxLng) / 2;
+
+  if (maxLat - minLat < MIN_CLUSTER_CAMERA_SPAN_DEG || maxLng - minLng < MIN_CLUSTER_CAMERA_SPAN_DEG) {
+    const halfSpan = MIN_CLUSTER_CAMERA_SPAN_DEG / 2;
+    allPoints.push(
+      { latitude: midLat - halfSpan, longitude: midLng - halfSpan },
+      { latitude: midLat + halfSpan, longitude: midLng + halfSpan }
+    );
+  }
+
+  return allPoints;
 }
 
 /**

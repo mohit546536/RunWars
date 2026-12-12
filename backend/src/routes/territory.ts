@@ -19,6 +19,8 @@ import {
   intersectAreaKm2,
   multiPolygonFromLatLngBoundary,
   multiPolygonIntersectsViewport,
+  normalizeComparableAreaKm2,
+  rankTerritoryOwnersByArea,
   unionMultiPolygons,
 } from '../utils/territoryGeometry';
 
@@ -100,6 +102,8 @@ async function consolidateLegacyTerritories(): Promise<void> {
     docsByOwner.set(uid, list);
   }
 
+  let consolidatedAnyLegacy = false;
+
   for (const [uid, docs] of docsByOwner.entries()) {
     const canonicalCellId = getUserTerritoryCellId(uid);
     const alreadyCanonical =
@@ -113,6 +117,8 @@ async function consolidateLegacyTerritories(): Promise<void> {
     if (alreadyCanonical) {
       continue;
     }
+
+    consolidatedAnyLegacy = true;
 
     const geoms: MultiPolygon[] = docs
       .map(extractMultiPolygonFromRecord)
@@ -188,6 +194,47 @@ async function consolidateLegacyTerritories(): Promise<void> {
         ownerId: latestDoc.ownerId,
         cellId: { $ne: canonicalCellId },
       });
+    }
+  }
+
+  // Resolve any residual cross-owner overlap created when legacy multi-cell records were consolidated
+  if (consolidatedAnyLegacy) {
+    const consolidatedDocs = await Territory.find({ ownerId: { $ne: null } })
+      .sort({ capturedAt: 1, updatedAt: 1, createdAt: 1 })
+      .exec();
+
+    const newerGeoms: MultiPolygon[] = [];
+    for (let i = consolidatedDocs.length - 1; i >= 0; i--) {
+      const doc = consolidatedDocs[i];
+      const docGeom = extractMultiPolygonFromRecord(doc);
+      if (docGeom.length === 0) {
+        await Territory.deleteOne({ _id: doc._id });
+        continue;
+      }
+
+      if (newerGeoms.length > 0) {
+        const hasOverlap = newerGeoms.some(
+          (ng) => intersectAreaKm2(docGeom, ng) > MIN_TERRITORY_AREA_KM2
+        );
+        if (hasOverlap) {
+          const clippedGeom = differenceMultiPolygons(docGeom, newerGeoms);
+          const clippedMetrics = buildTerritoryMetrics(clippedGeom);
+          if (!clippedMetrics || clippedMetrics.areaKm2 < MIN_TERRITORY_AREA_KM2) {
+            await Territory.deleteOne({ _id: doc._id });
+            continue;
+          }
+          doc.center = clippedMetrics.center;
+          doc.boundary = clippedMetrics.boundary;
+          doc.geometry = clippedMetrics.geometry;
+          doc.areaKm2 = clippedMetrics.areaKm2;
+          doc.polygonsCount = clippedMetrics.polygonsCount;
+          await doc.save();
+          newerGeoms.push(clippedMetrics.geometry.coordinates);
+          continue;
+        }
+      }
+
+      newerGeoms.push(docGeom);
     }
   }
 }
@@ -553,10 +600,10 @@ territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
         }
       : null;
 
-    const maxRecords = Math.min(250, parseInt(limit as string) || 100);
+    const maxRecords = Math.min(1000, parseInt(limit as string) || 500);
 
     const territories = await Territory.find({ ownerId: { $ne: null } })
-      .sort({ score: -1, updatedAt: -1 })
+      .sort({ areaKm2: -1, score: -1, updatedAt: -1 })
       .limit(maxRecords)
       .lean();
 
@@ -612,18 +659,9 @@ territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
             },
           ])
         : Promise.resolve([]),
-      Territory.aggregate([
-        { $match: { ownerId: { $ne: null } } },
-        {
-          $group: {
-            _id: '$ownerId',
-            score: { $sum: '$score' },
-            areaKm2: { $sum: { $ifNull: ['$areaKm2', 0] } },
-            count: { $sum: 1 },
-          },
-        },
-        { $sort: { score: -1, areaKm2: -1, count: -1 } },
-      ]),
+      Territory.find({ ownerId: { $ne: null } })
+        .select('ownerId boundary geometry areaKm2 polygonsCount score')
+        .lean(),
     ]);
 
     const distanceMap = new Map(
@@ -636,12 +674,37 @@ territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
       ])
     );
 
-    const rankMap = new Map<string, number>();
-    let rankIdx = 1;
+    const rankInputByOwner = new Map<
+      string,
+      { userId: string; areaKm2: number; dominanceScore: number; territoriesCount: number }
+    >();
     for (const row of allTerritoriesForRank) {
-      if (row?._id && userMap.has(String(row._id))) {
-        rankMap.set(String(row._id), rankIdx++);
-      }
+      if (!row?.ownerId) continue;
+      const uid = String(row.ownerId);
+      if (!userMap.has(uid)) continue;
+      const mp = extractMultiPolygonFromRecord(row);
+      const area =
+        mp.length > 0
+          ? calculateMultiPolygonAreaKm2(mp)
+          : typeof row.areaKm2 === 'number' && Number.isFinite(row.areaKm2)
+            ? row.areaKm2
+            : 0;
+      const cur = rankInputByOwner.get(uid) || {
+        userId: uid,
+        areaKm2: 0,
+        dominanceScore: 0,
+        territoriesCount: 0,
+      };
+      cur.areaKm2 += area;
+      cur.dominanceScore += Number(row.score || 0);
+      cur.territoriesCount += 1;
+      rankInputByOwner.set(uid, cur);
+    }
+
+    const rankedOwners = rankTerritoryOwnersByArea(Array.from(rankInputByOwner.values()));
+    const rankMap = new Map<string, number>();
+    for (const entry of rankedOwners) {
+      rankMap.set(entry.userId, entry.rank);
     }
 
     const formatted = verifiedTerritories.map((t: any) => {
@@ -805,7 +868,9 @@ territoryRouter.post('/claim', requireAuth, async (req: AuthenticatedRequest, re
 
 /**
  * 4. GET /api/territories/leaderboard
- * Community rankings strictly by Territory Dominance Score, Area, and Territory Count
+ * Community rankings strictly by total captured territory area (km²), highest first,
+ * using competition ranking (1, 2, 2, 4) over exact underlying numeric area and returning
+ * every eligible territory owner (or requested page when explicit pagination params are passed).
  */
 territoryRouter.get('/leaderboard', async (req: Request, res: Response): Promise<any> => {
   try {
@@ -816,12 +881,19 @@ territoryRouter.get('/leaderboard', async (req: Request, res: Response): Promise
       .lean();
 
     if (territories.length === 0) {
-      return res.status(200).json({ success: true, data: [] });
+      return res.status(200).json({ success: true, totalCount: 0, data: [] });
     }
 
     const byOwner = new Map<
       string,
-      { territoriesCount: number; zonesCount: number; totalDominanceScore: number; totalDefenses: number; areaKm2: number }
+      {
+        userId: string;
+        territoriesCount: number;
+        zonesCount: number;
+        dominanceScore: number;
+        totalDefenses: number;
+        areaKm2: number;
+      }
     >();
 
     for (const t of territories) {
@@ -834,61 +906,78 @@ territoryRouter.get('/leaderboard', async (req: Request, res: Response): Promise
           : typeof t.areaKm2 === 'number' && Number.isFinite(t.areaKm2)
             ? t.areaKm2
             : 0;
+
+      if (normalizeComparableAreaKm2(docArea) < MIN_TERRITORY_AREA_KM2) {
+        continue;
+      }
+
       const cur = byOwner.get(uid) || {
+        userId: uid,
         territoriesCount: 0,
         zonesCount: 0,
-        totalDominanceScore: 0,
+        dominanceScore: 0,
         totalDefenses: 0,
         areaKm2: 0,
       };
       cur.territoriesCount += 1;
       cur.zonesCount += mp.length > 0 ? mp.length : Number(t.polygonsCount || 1);
-      cur.totalDominanceScore += Number(t.score || 0);
+      cur.dominanceScore += Number(t.score || 0);
       cur.totalDefenses += Number(t.defenseCount || 0);
       cur.areaKm2 += docArea;
       byOwner.set(uid, cur);
     }
 
     const userIds = Array.from(byOwner.keys());
-    const users = await User.find({ _id: { $in: userIds }, isVerified: true })
-      .select('fullName username avatarUrl gender privacySettings')
-      .lean();
-    const userMap = new Map(users.map((u) => [u._id.toString(), u]));
+    const users =
+      userIds.length > 0
+        ? await User.find({ _id: { $in: userIds }, isVerified: { $ne: false } })
+            .select('fullName name username avatarUrl gender privacySettings')
+            .lean()
+        : [];
+    const userMap = new Map(users.map((u: any) => [u._id.toString(), u]));
 
-    const ranked = Array.from(byOwner.entries())
-      .filter(([uid]) => {
-        const u = userMap.get(uid);
-        return u && u.privacySettings?.showInLeaderboards !== false;
-      })
-      .sort((a, b) => {
-        const [, ta] = a;
-        const [, tb] = b;
-        return (
-          tb.totalDominanceScore - ta.totalDominanceScore ||
-          tb.areaKm2 - ta.areaKm2 ||
-          tb.territoriesCount - ta.territoriesCount
-        );
-      })
-      .slice(0, 25)
-      .map(([uid, stats], index) => {
-        const user = userMap.get(uid)!;
-        return {
-          rank: index + 1,
-          userId: user._id,
-          name: user.fullName,
-          username: user.username,
-          avatarUrl: user.avatarUrl,
-          gender: user.gender || null,
-          territoriesCount: stats.territoriesCount,
-          zonesCount: stats.zonesCount,
-          areaKm2: Number(stats.areaKm2.toFixed(4)),
-          dominanceScore: stats.totalDominanceScore,
-          totalDefenses: stats.totalDefenses,
-        };
+    const eligibleOwners = Array.from(byOwner.values()).filter((stats) => {
+      const u = userMap.get(stats.userId);
+      return u && u.privacySettings?.showInLeaderboards !== false;
+    });
+
+    const ranked = rankTerritoryOwnersByArea(eligibleOwners).map((stats) => {
+      const user = userMap.get(stats.userId)!;
+      return {
+        rank: stats.rank,
+        userId: user._id,
+        name: user.fullName || user.name || user.username || 'Runner',
+        username: user.username,
+        avatarUrl: user.avatarUrl || '',
+        gender: user.gender || null,
+        territoriesCount: stats.territoriesCount,
+        zonesCount: stats.zonesCount,
+        areaKm2: stats.areaKm2,
+        dominanceScore: stats.dominanceScore,
+        totalDefenses: stats.totalDefenses,
+      };
+    });
+
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    if (hasPagination) {
+      const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+      const limit = Math.min(500, Math.max(1, parseInt(String(req.query.limit || '50'), 10) || 50));
+      const start = (page - 1) * limit;
+      const pagedData = ranked.slice(start, start + limit);
+      return res.status(200).json({
+        success: true,
+        totalCount: ranked.length,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(ranked.length / limit)),
+        hasMore: start + limit < ranked.length,
+        data: pagedData,
       });
+    }
 
     return res.status(200).json({
       success: true,
+      totalCount: ranked.length,
       data: ranked,
     });
   } catch (error: any) {
@@ -992,18 +1081,29 @@ territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, r
     const distanceRankMap = new Map<string, number>();
     distanceRankable.forEach((u: any, idx: number) => distanceRankMap.set(String(u._id), idx + 1));
 
-    const territoryRankable = eligibleUsers
+    const territoryRankInputs = eligibleUsers
       .filter((u: any) => {
         const ts = territoriesByUser.get(String(u._id));
-        return (ts?.count || 0) > 0 && u.privacySettings?.showInLeaderboards !== false;
+        return (
+          (ts?.count || 0) > 0 &&
+          ts?.hasValidArea &&
+          u.privacySettings?.showInLeaderboards !== false
+        );
       })
-      .sort((a: any, b: any) => {
-        const ta = territoriesByUser.get(String(a._id))!;
-        const tb = territoriesByUser.get(String(b._id))!;
-        return tb.score - ta.score || tb.areaKm2 - ta.areaKm2 || tb.count - ta.count;
+      .map((u: any) => {
+        const uid = String(u._id);
+        const ts = territoriesByUser.get(uid)!;
+        return {
+          userId: uid,
+          areaKm2: ts.areaKm2,
+          dominanceScore: ts.score,
+          territoriesCount: ts.count,
+        };
       });
     const territoryRankMap = new Map<string, number>();
-    territoryRankable.forEach((u: any, idx: number) => territoryRankMap.set(String(u._id), idx + 1));
+    for (const entry of rankTerritoryOwnersByArea(territoryRankInputs)) {
+      territoryRankMap.set(entry.userId, entry.rank);
+    }
 
     const players = eligibleUsers.map((u: any) => {
       const uid = String(u._id);
@@ -1029,7 +1129,8 @@ territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, r
         lastRunAt: act ? act.lastRunAt : null,
         territoriesCount: terr ? terr.count : 0,
         dominanceScore: terr ? terr.score : 0,
-        territoryAreaKm2: terr && terr.hasValidArea ? Number(terr.areaKm2.toFixed(4)) : null,
+        territoryAreaKm2:
+          terr && terr.hasValidArea ? normalizeComparableAreaKm2(terr.areaKm2) : null,
         rank: territoryRank ?? distanceRank,
         distanceRank,
         territoryRank,
@@ -1039,8 +1140,8 @@ territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, r
     players.sort((a, b) => {
       if (a.isCurrentUser !== b.isCurrentUser) return a.isCurrentUser ? -1 : 1;
       return (
-        b.territoriesCount - a.territoriesCount ||
         (b.territoryAreaKm2 || 0) - (a.territoryAreaKm2 || 0) ||
+        b.territoriesCount - a.territoriesCount ||
         b.totalDistanceKm - a.totalDistanceKm ||
         a.name.localeCompare(b.name)
       );

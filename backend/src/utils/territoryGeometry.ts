@@ -19,8 +19,81 @@ export interface TerritoryMetrics {
   polygonsCount: number;
 }
 
+export interface TerritoryAreaRankInput {
+  userId: string;
+  areaKm2: number;
+  dominanceScore?: number;
+  territoriesCount?: number;
+}
+
 // 1e-6 km² = 1 m² — filters sub-meter floating-point sliver artifacts from boolean clipping
 export const MIN_TERRITORY_AREA_KM2 = 1e-6;
+// Consistent underlying stored numeric precision (1 m² resolution in km²), never display-string rounding
+export const TERRITORY_AREA_COMPARISON_DECIMALS = 6;
+
+export function normalizeComparableAreaKm2(areaKm2: unknown): number {
+  if (typeof areaKm2 !== 'number' || !Number.isFinite(areaKm2) || areaKm2 <= 0) {
+    return 0;
+  }
+  return Number(areaKm2.toFixed(TERRITORY_AREA_COMPARISON_DECIMALS));
+}
+
+/**
+ * Ranks territory owners strictly descending by underlying captured territory area (km²),
+ * excluding users without positive valid area and assigning competition ranks (1, 2, 2, 4)
+ * for equal underlying numeric areas.
+ */
+export function rankTerritoryOwnersByArea<T extends TerritoryAreaRankInput>(
+  entries: T[]
+): Array<T & { rank: number; areaKm2: number }> {
+  const deduped = new Map<string, T & { areaKm2: number }>();
+
+  for (const entry of entries) {
+    if (!entry || !entry.userId) continue;
+    const uid = String(entry.userId);
+    const comparableArea = normalizeComparableAreaKm2(entry.areaKm2);
+    if (comparableArea < MIN_TERRITORY_AREA_KM2) {
+      continue;
+    }
+
+    const existing = deduped.get(uid);
+    if (!existing) {
+      deduped.set(uid, { ...entry, userId: uid, areaKm2: comparableArea });
+    } else {
+      deduped.set(uid, {
+        ...existing,
+        ...entry,
+        userId: uid,
+        areaKm2: normalizeComparableAreaKm2(existing.areaKm2 + comparableArea),
+      });
+    }
+  }
+
+  const sorted = Array.from(deduped.values()).sort((a, b) => {
+    if (b.areaKm2 !== a.areaKm2) {
+      return b.areaKm2 - a.areaKm2;
+    }
+    const scoreDiff = Number(b.dominanceScore || 0) - Number(a.dominanceScore || 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    const countDiff = Number(b.territoriesCount || 0) - Number(a.territoriesCount || 0);
+    if (countDiff !== 0) return countDiff;
+    return a.userId.localeCompare(b.userId);
+  });
+
+  let prevArea: number | null = null;
+  let currentRank = 0;
+
+  return sorted.map((entry, index) => {
+    if (prevArea === null || entry.areaKm2 < prevArea) {
+      currentRank = index + 1;
+      prevArea = entry.areaKm2;
+    }
+    return {
+      ...entry,
+      rank: currentRank,
+    };
+  });
+}
 
 function roundCoord(n: number): number {
   return Number(n.toFixed(7));
