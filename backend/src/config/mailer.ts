@@ -1,4 +1,4 @@
-import { isProductionEnv } from './env';
+import { isDevOtpFallbackEnabled, isProductionEnv } from './env';
 
 export interface SendOtpResult {
   sent: boolean;
@@ -79,13 +79,21 @@ function getAppsScriptConfig(): AppsScriptMailConfig {
   };
 }
 
-function sanitizeErrorText(text: string, secret: string, webhookUrl: string): string {
+function sanitizeErrorText(
+  text: string,
+  secret: string,
+  webhookUrl: string,
+  otpCode?: string
+): string {
   let clean = text || '';
   if (secret) {
     clean = clean.split(secret).join('[REDACTED]');
   }
   if (webhookUrl) {
     clean = clean.split(webhookUrl).join('[REDACTED_URL]');
+  }
+  if (otpCode) {
+    clean = clean.split(otpCode).join('[REDACTED_OTP]');
   }
   return clean;
 }
@@ -110,23 +118,21 @@ export async function sendOtpEmail(
   const config = getAppsScriptConfig();
 
   if (!config.hasUrlValue || !config.hasValidSecret) {
-    if (isProductionEnv()) {
+    if (isProductionEnv() || !isDevOtpFallbackEnabled()) {
       throw new EmailDeliveryError(
-        'Email delivery service is not configured on the server. Set APPS_SCRIPT_EMAIL_URL and APPS_SCRIPT_EMAIL_SECRET in environment variables.',
+        'Email delivery service is not configured on the server.',
         503,
         'email_not_configured',
         false
       );
     }
 
-    // In local development without Apps Script configuration, allow OTP flow testing with logged dev code
+    // Explicit opt-in local development fallback only (console-only debugging; never runs in production/hosted envs)
     console.warn('\n======================================================');
-    console.warn('⚠️  [APPS_SCRIPT_EMAIL_URL / APPS_SCRIPT_EMAIL_SECRET NOT CONFIGURED IN backend/.env]');
+    console.warn('⚠️  [LOCAL DEV OTP FALLBACK ENABLED — NO APPS SCRIPT CONFIGURED]');
     console.warn(`Target Email: ${cleanToEmail}`);
     console.warn(`Type: ${type}`);
-    console.warn(`🔑 Generated OTP Code: >>> [ ${otpCode} ] <<<`);
-    console.warn('------------------------------------------------------');
-    console.warn('Set APPS_SCRIPT_EMAIL_URL and APPS_SCRIPT_EMAIL_SECRET in backend/.env');
+    console.warn(`🔑 Local Dev OTP Code: [ ${otpCode} ]`);
     console.warn('======================================================\n');
 
     return { sent: false, isDevMock: true, provider: 'dev-mock' };
@@ -134,7 +140,7 @@ export async function sendOtpEmail(
 
   if (!config.hasValidUrl) {
     throw new EmailDeliveryError(
-      'Invalid APPS_SCRIPT_EMAIL_URL configuration on the server. Provide a valid HTTPS Google Apps Script Web App URL.',
+      'Invalid email delivery endpoint configuration on the server.',
       500,
       'invalid_webhook_url',
       false
@@ -200,7 +206,8 @@ export async function sendOtpEmail(
       const upstreamMsg = sanitizeErrorText(
         String(parsed?.message || parsed?.error || response.statusText || 'Request failed'),
         config.secret,
-        config.webhookUrl
+        config.webhookUrl,
+        otpCode
       );
       const statusCode = response.status === 429 ? 429 : 502;
       const retryable = response.status === 429 || response.status >= 500;
@@ -220,7 +227,8 @@ export async function sendOtpEmail(
       const safeErrorMsg = sanitizeErrorText(
         String(parsed?.message || parsed?.error || 'Google Apps Script did not confirm email delivery.'),
         config.secret,
-        config.webhookUrl
+        config.webhookUrl,
+        otpCode
       );
       console.error('\n❌ [Apps Script Delivery Rejected]', {
         message: safeErrorMsg,
@@ -266,7 +274,8 @@ export async function sendOtpEmail(
     const safeMessage = sanitizeErrorText(
       err?.message || 'Unexpected error contacting Google Apps Script.',
       config.secret,
-      config.webhookUrl
+      config.webhookUrl,
+      otpCode
     );
     console.error('\n❌ [Apps Script Delivery Failure]', safeMessage);
     throw new EmailDeliveryError(

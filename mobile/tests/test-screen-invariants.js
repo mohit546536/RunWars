@@ -132,5 +132,23 @@ check('6. Leaderboard displays 0.000000 km² for zero-area registered users with
   );
 });
 
+check('7. Mobile auth screens and API never display Development Mode cards or OTP codes', () => {
+  const authFiles = [
+    '../src/screens/auth/SignupScreen.tsx',
+    '../src/screens/auth/VerifyEmailOtpScreen.tsx',
+    '../src/screens/auth/ForgotPasswordScreen.tsx',
+    '../src/screens/auth/ResetPasswordOtpScreen.tsx',
+    '../src/types/navigation.ts',
+    '../src/services/api.ts',
+  ];
+  for (const relPath of authFiles) {
+    const src = fs.readFileSync(path.join(__dirname, relPath), 'utf8');
+    assert(!src.includes('Development Mode'), `${relPath} must never display Development Mode UI`);
+    assert(!src.includes('Gmail credentials'), `${relPath} must never display Gmail credentials message`);
+    assert(!src.includes('devOtp'), `${relPath} must never forward or render devOtp`);
+    assert(!src.includes('isDevMock'), `${relPath} must never use isDevMock`);
+  }
+});
+
 console.log(`\n====================================`);
 console.log(`ALL SCREEN INVARIANT TESTS PASSED (${passed}/${passed})!`);

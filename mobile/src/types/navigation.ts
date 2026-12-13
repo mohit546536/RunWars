@@ -19,14 +19,10 @@ export type AuthStackParamList = {
     password?: string;
     age?: number;
     gender?: UserGender;
-    devOtp?: string;
-    isDevMock?: boolean;
   };
   ForgotPassword: undefined;
   ResetPasswordOtp: {
     email: string;
-    devOtp?: string;
-    isDevMock?: boolean;
   };
   NewPassword: {
     email: string;

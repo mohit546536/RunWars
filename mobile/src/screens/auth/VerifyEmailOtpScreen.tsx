@@ -26,15 +26,13 @@ type Props = CompositeScreenProps<
 
 export const VerifyEmailOtpScreen: React.FC<Props> = ({ navigation, route }) => {
   const { setSession } = useAuth();
-  const { email, fullName, username, password, age, gender, devOtp: initialDevOtp, isDevMock: initialIsDevMock } = route.params;
+  const { email, fullName, username, password, age, gender } = route.params;
   const [otp, setOtp] = useState('');
   const [error, setError] = useState('');
   const [resendStatus, setResendStatus] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [resendCountdown, setResendCountdown] = useState(60);
   const [canResend, setCanResend] = useState(false);
-  const [devOtpCode, setDevOtpCode] = useState(initialDevOtp || '');
-  const [isMockDelivery, setIsMockDelivery] = useState(Boolean(initialIsDevMock || initialDevOtp));
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | null = null;
@@ -57,15 +55,11 @@ export const VerifyEmailOtpScreen: React.FC<Props> = ({ navigation, route }) => 
     setResendStatus('');
 
     try {
-      const res = await authApi.sendOtp(email, 'signup');
+      await authApi.sendOtp(email, 'signup');
       setOtp('');
       setCanResend(false);
       setResendCountdown(60);
-      if (res.devOtp) {
-        setDevOtpCode(res.devOtp);
-        setIsMockDelivery(true);
-      }
-      setResendStatus('A new 6-digit code has been sent.');
+      setResendStatus('A new 6-digit code has been sent to your email.');
     } catch (err: any) {
       setError(err.message || 'Failed to resend verification code.');
     }
@@ -173,30 +167,6 @@ export const VerifyEmailOtpScreen: React.FC<Props> = ({ navigation, route }) => 
                 <View style={styles.statusBox}>
                   <Ionicons name="checkmark-circle" size={14} color={colors.success} />
                   <Text style={styles.statusText}>{resendStatus}</Text>
-                </View>
-              ) : null}
-
-              {/* Development Mode Notice if Gmail SMTP is not yet configured */}
-              {isMockDelivery && devOtpCode ? (
-                <View style={styles.devNoticeBox}>
-                  <View style={styles.devNoticeHeader}>
-                    <Ionicons name="information-circle" size={16} color="#0284C7" />
-                    <Text style={styles.devNoticeTitle}>Development Mode</Text>
-                  </View>
-                  <Text style={styles.devNoticeText}>
-                    Gmail credentials are not configured in backend/.env yet. For testing, your 6-digit code is:
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.devOtpBadge}
-                    onPress={() => {
-                      setOtp(devOtpCode);
-                      if (error) setError('');
-                    }}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.devOtpText}>{devOtpCode}</Text>
-                    <Text style={styles.devOtpAction}>Tap to fill</Text>
-                  </TouchableOpacity>
                 </View>
               ) : null}
 
@@ -436,54 +406,5 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: '#94A3B8',
-  },
-  devNoticeBox: {
-    width: '100%',
-    backgroundColor: '#0D1A18',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 255, 135, 0.3)',
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 16,
-  },
-  devNoticeHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 4,
-  },
-  devNoticeTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#00FF87',
-    marginLeft: 6,
-  },
-  devNoticeText: {
-    fontSize: 12,
-    color: '#94A3B8',
-    lineHeight: 16,
-    marginBottom: 8,
-  },
-  devOtpBadge: {
-    backgroundColor: '#111622',
-    borderWidth: 1,
-    borderColor: '#00FF87',
-    borderRadius: 8,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  devOtpText: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#00FF87',
-    letterSpacing: 2,
-    fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
-  },
-  devOtpAction: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#00FF87',
   },
 });

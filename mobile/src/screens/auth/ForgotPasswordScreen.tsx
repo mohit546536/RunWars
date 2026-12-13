@@ -45,12 +45,10 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation }) => {
     setApiError('');
 
     try {
-      const res = await authApi.forgotPassword(email.trim().toLowerCase());
+      await authApi.forgotPassword(email.trim().toLowerCase());
       setIsLoading(false);
       navigation.navigate('ResetPasswordOtp', {
         email: email.trim().toLowerCase(),
-        devOtp: res.devOtp,
-        isDevMock: res.isDevMock,
       });
     } catch (err: any) {
       setIsLoading(false);

@@ -126,7 +126,7 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
     setApiError('');
 
     try {
-      const res = await authApi.sendOtp(email.trim().toLowerCase(), 'signup');
+      await authApi.sendOtp(email.trim().toLowerCase(), 'signup');
       setIsLoading(false);
       navigation.navigate('VerifyEmailOtp', {
         email: email.trim().toLowerCase(),
@@ -135,8 +135,6 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
         password,
         age: parsedAge,
         gender,
-        devOtp: res.devOtp,
-        isDevMock: res.isDevMock,
       });
     } catch (err: any) {
       setIsLoading(false);

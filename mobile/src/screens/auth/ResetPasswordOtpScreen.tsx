@@ -25,8 +25,6 @@ type Props = CompositeScreenProps<
 
 export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) => {
   const email = route.params?.email || 'runner@runwars.app';
-  const initialDevOtp = route.params?.devOtp;
-  const initialIsDevMock = route.params?.isDevMock;
 
   const [otp, setOtp] = useState('');
   const [error, setError] = useState('');
@@ -34,8 +32,6 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
   const [isLoading, setIsLoading] = useState(false);
   const [resendCountdown, setResendCountdown] = useState(60);
   const [canResend, setCanResend] = useState(false);
-  const [devOtpCode, setDevOtpCode] = useState(initialDevOtp || '');
-  const [isMockDelivery, setIsMockDelivery] = useState(Boolean(initialIsDevMock || initialDevOtp));
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | null = null;
@@ -58,15 +54,11 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
     setResendStatus('');
 
     try {
-      const res = await authApi.forgotPassword(email);
+      await authApi.forgotPassword(email);
       setOtp('');
       setCanResend(false);
       setResendCountdown(60);
-      if (res.devOtp) {
-        setDevOtpCode(res.devOtp);
-        setIsMockDelivery(true);
-      }
-      setResendStatus('A new recovery code has been sent.');
+      setResendStatus('A new recovery code has been sent to your email.');
     } catch (err: any) {
       setError(err.message || 'Failed to resend recovery code.');
     }
@@ -144,30 +136,6 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
                 <View style={styles.statusBox}>
                   <Ionicons name="checkmark-circle" size={14} color={colors.success} />
                   <Text style={styles.statusText}>{resendStatus}</Text>
-                </View>
-              ) : null}
-
-              {/* Development Mode Notice if Gmail SMTP is not yet configured */}
-              {isMockDelivery && devOtpCode ? (
-                <View style={styles.devNoticeBox}>
-                  <View style={styles.devNoticeHeader}>
-                    <Ionicons name="information-circle" size={16} color="#0284C7" />
-                    <Text style={styles.devNoticeTitle}>Development Mode</Text>
-                  </View>
-                  <Text style={styles.devNoticeText}>
-                    Gmail credentials are not configured in backend/.env yet. For testing, your recovery code is:
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.devOtpBadge}
-                    onPress={() => {
-                      setOtp(devOtpCode);
-                      if (error) setError('');
-                    }}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.devOtpText}>{devOtpCode}</Text>
-                    <Text style={styles.devOtpAction}>Tap to fill</Text>
-                  </TouchableOpacity>
                 </View>
               ) : null}
 
@@ -374,54 +342,5 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     fontSize: 13,
     fontWeight: '600',
-  },
-  devNoticeBox: {
-    width: '100%',
-    backgroundColor: '#F0F9FF',
-    borderWidth: 1,
-    borderColor: '#BAE6FD',
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 16,
-  },
-  devNoticeHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 4,
-  },
-  devNoticeTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0369A1',
-    marginLeft: 6,
-  },
-  devNoticeText: {
-    fontSize: 12,
-    color: '#0C4A6E',
-    lineHeight: 16,
-    marginBottom: 8,
-  },
-  devOtpBadge: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#7DD3FC',
-    borderRadius: 8,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  devOtpText: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#0284C7',
-    letterSpacing: 2,
-    fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
-  },
-  devOtpAction: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#0284C7',
   },
 });

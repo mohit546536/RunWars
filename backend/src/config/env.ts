@@ -19,8 +19,30 @@ const KNOWN_PLACEHOLDER_SECRETS = new Set([
 
 let warnedShortProdSecret = false;
 
+export function isHostedEnv(): boolean {
+  return (
+    process.env.RENDER === 'true' ||
+    Boolean(process.env.RENDER_SERVICE_ID?.trim()) ||
+    Boolean(process.env.RENDER_EXTERNAL_URL?.trim())
+  );
+}
+
 export function isProductionEnv(): boolean {
-  return process.env.NODE_ENV === 'production';
+  return process.env.NODE_ENV === 'production' || (process.env.NODE_ENV !== 'test' && isHostedEnv());
+}
+
+/**
+ * Local development OTP fallback is permitted ONLY when explicitly opted in on local dev
+ * (`NODE_ENV === 'development' && ALLOW_DEV_OTP_FALLBACK === 'true'`) and NEVER in production/hosted runtimes.
+ */
+export function isDevOtpFallbackEnabled(): boolean {
+  if (isProductionEnv() || isHostedEnv()) {
+    return false;
+  }
+  return (
+    process.env.NODE_ENV === 'development' &&
+    process.env.ALLOW_DEV_OTP_FALLBACK?.trim().toLowerCase() === 'true'
+  );
 }
 
 /**

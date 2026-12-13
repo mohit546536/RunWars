@@ -297,8 +297,6 @@ export interface ApiResponse<T = any> {
   user?: UserProfile;
   summary?: ActivitySummary;
   verificationToken?: string;
-  isDevMock?: boolean;
-  devOtp?: string;
 }
 
 async function handleResponse<T>(res: Response): Promise<ApiResponse<T>> {
@@ -360,7 +358,11 @@ export const authApi = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, type }),
       });
-      return await handleResponse(res);
+      const json = await handleResponse(res);
+      return {
+        success: Boolean(json.success),
+        message: json.message,
+      };
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -479,7 +481,11 @@ export const authApi = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
       });
-      return await handleResponse(res);
+      const json = await handleResponse(res);
+      return {
+        success: Boolean(json.success),
+        message: json.message,
+      };
     } catch (err: any) {
       throw formatNetworkError(err);
     }

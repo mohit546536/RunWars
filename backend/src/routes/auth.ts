@@ -6,7 +6,7 @@ import { User, VALID_GENDERS } from '../models/User';
 import { Otp } from '../models/Otp';
 import { generateOtp, hashOtp, verifyOtpHash } from '../utils/otp';
 import { EmailDeliveryError, sendOtpEmail } from '../config/mailer';
-import { getJwtSecret, isProductionEnv } from '../config/env';
+import { getJwtSecret, isDevOtpFallbackEnabled, isProductionEnv } from '../config/env';
 import { requireAuth, AuthenticatedRequest } from '../middleware/authMiddleware';
 import { isValidGender, parseValidatedAge } from '../validators/authValidator';
 
@@ -77,12 +77,16 @@ async function issueAndSendOtp(
     { upsert: true, new: true }
   );
 
+  const allowDevResponse =
+    !isProductionEnv() &&
+    isDevOtpFallbackEnabled() &&
+    mailResult.isDevMock === true &&
+    mailResult.sent === false;
+
   return res.status(200).json({
     success: true,
     message: successMessage,
-    ...(!isProductionEnv() && mailResult.isDevMock
-      ? { isDevMock: true, devOtp: plainOtp }
-      : {}),
+    ...(allowDevResponse ? { isDevMock: true, devOtp: plainOtp } : {}),
   });
 }
 
@@ -128,10 +132,16 @@ authRouter.post('/send-otp', async (req: Request, res: Response): Promise<any> =
       'A 6-digit verification code has been sent to your email.'
     );
   } catch (error: any) {
-    console.error('[send-otp Error]', error);
-    const statusCode = error instanceof EmailDeliveryError ? error.statusCode : 500;
-    const errorMessage = error?.message || 'Server error while sending OTP.';
-    return res.status(statusCode).json({ success: false, message: errorMessage });
+    if (error instanceof EmailDeliveryError) {
+      console.error('[send-otp EmailDeliveryError]', error.providerErrorCode || error.statusCode);
+      const clientMessage =
+        error.statusCode === 429
+          ? 'Too many verification email requests. Please wait a moment and try again.'
+          : 'Unable to send verification email. Please try again later.';
+      return res.status(error.statusCode).json({ success: false, message: clientMessage });
+    }
+    console.error('[send-otp Error]', error?.name || 'Error', error?.message || '');
+    return res.status(500).json({ success: false, message: 'Server error while sending OTP.' });
   }
 });
 
@@ -472,10 +482,16 @@ authRouter.post('/forgot-password', async (req: Request, res: Response): Promise
       'A 6-digit recovery code has been sent to your registered email.'
     );
   } catch (error: any) {
-    console.error('[forgot-password Error]', error);
-    const statusCode = error instanceof EmailDeliveryError ? error.statusCode : 500;
-    const errorMessage = error?.message || 'Server error while processing recovery request.';
-    return res.status(statusCode).json({ success: false, message: errorMessage });
+    if (error instanceof EmailDeliveryError) {
+      console.error('[forgot-password EmailDeliveryError]', error.providerErrorCode || error.statusCode);
+      const clientMessage =
+        error.statusCode === 429
+          ? 'Too many recovery email requests. Please wait a moment and try again.'
+          : 'Unable to send verification email. Please try again later.';
+      return res.status(error.statusCode).json({ success: false, message: clientMessage });
+    }
+    console.error('[forgot-password Error]', error?.name || 'Error', error?.message || '');
+    return res.status(500).json({ success: false, message: 'Server error while processing recovery request.' });
   }
 });
 

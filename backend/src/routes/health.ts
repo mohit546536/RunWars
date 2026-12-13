@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { getDbStatus } from '../config/db';
+import { isProductionEnv } from '../config/env';
 import { isEmailConfigured } from '../config/mailer';
 
 export const healthRouter = Router();
@@ -13,8 +14,10 @@ healthRouter.get('/', (req: Request, res: Response) => {
     status: 'ok',
     service: 'RunWars Backend API',
     version: '1.0.0',
+    environment: isProductionEnv() ? 'production' : process.env.NODE_ENV || 'development',
     uptime: Math.floor(process.uptime()),
     emailConfigured: isEmailConfigured(),
+    emailConfiguredScope: 'env-present',
     emailProvider: 'apps-script',
     timestamp: new Date().toISOString(),
   });
