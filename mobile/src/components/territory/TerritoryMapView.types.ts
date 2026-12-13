@@ -7,6 +7,9 @@ export interface TerritoryMapViewProps {
   territories: EnrichedTerritoryRecord[];
   selectedTerritory: EnrichedTerritoryRecord | null;
   currentUserId?: string;
+  topRankedUserId?: string;
+  isScreenFocused?: boolean;
+  cameraSequenceTrigger?: number;
   isLoadingData?: boolean;
   compact?: boolean;
   onSelectTerritory: (territory: EnrichedTerritoryRecord | null) => void;
@@ -15,8 +18,10 @@ export interface TerritoryMapViewProps {
 
 export interface TerritoryMapViewRef {
   animateTo: (coords: { latitude: number; longitude: number }, zoom?: number) => void;
-  fitTerritories: (territories: TerritoryRecord[]) => void;
+  fitTerritories: (territories?: TerritoryRecord[]) => void;
+  fitArena: () => void;
   zoomIn: () => void;
   zoomOut: () => void;
+  cancelAutoSequence: () => void;
   invalidateSize?: () => void;
 }

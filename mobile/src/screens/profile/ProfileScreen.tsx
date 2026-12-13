@@ -350,16 +350,13 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
                       ) || 'Active';
                     const areaKm2 = calculateTerritoryAreaKm2(sector);
                     const areaText = areaKm2 !== null ? formatTerritoryArea(areaKm2) : null;
-                    const zoneCount = sector.polygonsCount || sector.polygons?.length || 1;
                     return (
                       <View key={sector._id} style={styles.landRow}>
                         <View style={styles.landLeft}>
                           <View style={styles.landHexDot} />
                           <View>
                             <Text style={styles.landCellTitle}>
-                              {zoneCount > 1
-                                ? `Captured Territory (${zoneCount} zones)`
-                                : 'Captured Territory'}
+                              Captured Territory
                             </Text>
                             <Text style={styles.landCellSub}>
                               {[rem, areaText, `${sector.defenseCount ?? 0} runs`]

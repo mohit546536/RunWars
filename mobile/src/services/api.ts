@@ -243,7 +243,6 @@ export interface TerritoryLeaderboardRunner {
   avatarUrl?: string;
   gender?: UserGender | string | null;
   territoriesCount: number;
-  zonesCount?: number;
   areaKm2?: number | null;
   dominanceScore: number;
   totalDefenses: number;
@@ -868,33 +867,52 @@ export const territoryApi = {
   },
 
   /**
-   * Fetch complete territory leaderboard (loads all pages automatically if server paginates)
+   * Fetch complete territory leaderboard across all paginated pages (including zero-territory users)
    */
   async getLeaderboard(): Promise<TerritoryLeaderboardRunner[]> {
     try {
-      const res = await apiFetch('/api/territories/leaderboard', {
+      const pageLimit = 100;
+      const byUser = new Map<string, TerritoryLeaderboardRunner>();
+      const pushBatch = (batch: TerritoryLeaderboardRunner[]) => {
+        for (const item of batch) {
+          if (!item || !item.userId) continue;
+          const uid = String(item.userId);
+          const existing = byUser.get(uid);
+          if (!existing || (item.areaKm2 || 0) > (existing.areaKm2 || 0)) {
+            byUser.set(uid, item);
+          }
+        }
+      };
+
+      const res = await apiFetch(`/api/territories/leaderboard?page=1&limit=${pageLimit}`, {
         headers: { 'Content-Type': 'application/json' },
       });
       const json: any = await handleResponse<TerritoryLeaderboardRunner[]>(res);
-      const collected: TerritoryLeaderboardRunner[] = Array.isArray(json?.data) ? [...json.data] : [];
+      const firstBatch: TerritoryLeaderboardRunner[] = Array.isArray(json?.data) ? json.data : [];
+      pushBatch(firstBatch);
 
       if (json?.hasMore === true) {
-        const limit = typeof json.limit === 'number' && json.limit > 0 ? json.limit : collected.length || 50;
+        const limit =
+          typeof json.limit === 'number' && json.limit > 0 ? json.limit : firstBatch.length || pageLimit;
+        const maxPages =
+          typeof json.totalPages === 'number' && json.totalPages > 0 ? json.totalPages : 1000;
         let page = (typeof json.page === 'number' ? json.page : 1) + 1;
-        while (page <= 50) {
+        while (page <= maxPages) {
           const nextRes = await apiFetch(`/api/territories/leaderboard?page=${page}&limit=${limit}`, {
             headers: { 'Content-Type': 'application/json' },
           });
           const nextJson: any = await handleResponse<TerritoryLeaderboardRunner[]>(nextRes);
-          const batch = Array.isArray(nextJson?.data) ? nextJson.data : [];
+          const batch: TerritoryLeaderboardRunner[] = Array.isArray(nextJson?.data)
+            ? nextJson.data
+            : [];
           if (batch.length === 0) break;
-          collected.push(...batch);
+          pushBatch(batch);
           if (!nextJson?.hasMore) break;
           page += 1;
         }
       }
 
-      return collected;
+      return Array.from(byUser.values());
     } catch (err: any) {
       throw formatNetworkError(err);
     }

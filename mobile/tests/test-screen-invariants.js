@@ -1,0 +1,136 @@
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+console.log('--- RUNWARS SCREEN INVARIANT TESTS ---');
+let passed = 0;
+
+function check(name, fn) {
+  fn();
+  passed += 1;
+  console.log(`✅ [PASS] ${name}`);
+}
+
+const territoryScreenSrc = fs.readFileSync(
+  path.join(__dirname, '../src/screens/territory/TerritoryScreen.tsx'),
+  'utf8'
+);
+const territoryUtilsSrc = fs.readFileSync(
+  path.join(__dirname, '../src/utils/territory.ts'),
+  'utf8'
+);
+const nativeMapSrc = fs.readFileSync(
+  path.join(__dirname, '../src/components/territory/TerritoryMapView.tsx'),
+  'utf8'
+);
+const webMapSrc = fs.readFileSync(
+  path.join(__dirname, '../src/components/territory/TerritoryMapView.web.tsx'),
+  'utf8'
+);
+const leaderboardScreenSrc = fs.readFileSync(
+  path.join(__dirname, '../src/screens/leaderboard/LeaderboardScreen.tsx'),
+  'utf8'
+);
+const profileScreenSrc = fs.readFileSync(
+  path.join(__dirname, '../src/screens/profile/ProfileScreen.tsx'),
+  'utf8'
+);
+
+check('1. Zero zone grouping or zone switcher UI remains in Territory screen or maps', () => {
+  for (const [label, src] of [
+    ['TerritoryScreen', territoryScreenSrc],
+    ['utils/territory', territoryUtilsSrc],
+    ['TerritoryMapView', nativeMapSrc],
+    ['TerritoryMapView.web', webMapSrc],
+  ]) {
+    assert(!src.includes('clusterTerritoriesByProximity'), `${label} must not reference clusterTerritoriesByProximity`);
+    assert(!src.includes('zoneChip'), `${label} must not reference zoneChip`);
+    assert(!src.includes('Zone X'), `${label} must not render Zone X UI`);
+    assert(!/Zone\s*\$\{/.test(src), `${label} must not render dynamic Zone labels`);
+  }
+});
+
+check('2. Leaderboard & Profile remove zone count labels while Territory renders ALL owners from #1', () => {
+  assert(!leaderboardScreenSrc.includes('zonesCount'), 'LeaderboardScreen must not display zone counts');
+  assert(!/\bZones\b/.test(leaderboardScreenSrc), 'LeaderboardScreen must not display Zones text');
+  assert(!profileScreenSrc.includes('zones)'), 'ProfileScreen must not display zones text');
+  assert(
+    leaderboardScreenSrc.includes("activeTab === 'territory' ? activeList : activeList.slice(3)"),
+    'Territory tab must render the complete ranking list including top-3 owners, while Distance tabs preserve podium + slice(3)'
+  );
+  assert(
+    leaderboardScreenSrc.includes("activeTab !== 'territory' && ("),
+    'Territory tab must not show podium excluding top-3 users'
+  );
+});
+
+check('3. TerritoryScreen fetches territory leaderboard and wires topRankedUserId & unmount-safe focus props', () => {
+  assert(territoryScreenSrc.includes('territoryApi.getLeaderboard()'));
+  assert(territoryScreenSrc.includes('topRankedUserId={topRankedUserId}'));
+  assert(territoryScreenSrc.includes('isScreenFocused={isScreenFocused}'));
+  assert(territoryScreenSrc.includes('cameraSequenceTrigger={cameraSequenceTrigger}'));
+  assert(territoryScreenSrc.includes('cancelAutoSequence?.()'));
+});
+
+check('4. Zero per-owner upscaling or smoothing helpers remain; screen-space dp layout recalc is active', () => {
+  assert(!territoryUtilsSrc.includes('needsReadabilityBoost'), 'Must remove needsReadabilityBoost upscaling');
+  assert(!territoryUtilsSrc.includes('desiredSpan'), 'Must remove per-owner desiredSpan upscaling');
+  assert(!territoryUtilsSrc.includes('prevTargetSpan'), 'Must remove prevTargetSpan shrink logic');
+  assert(!territoryUtilsSrc.includes('applySmoothPolygonRing'), 'Must remove Chaikin polygon smoothing');
+  assert(!territoryUtilsSrc.includes('Math.pow('), 'Must not apply nonlinear power scaling to polygons');
+  assert(
+    territoryUtilsSrc.includes('export function resolveArenaScreenSpaceLabels'),
+    'Must export resolveArenaScreenSpaceLabels for viewport/zoom dp collision resolution'
+  );
+  assert(
+    nativeMapSrc.includes('resolveArenaScreenSpaceLabels(') &&
+      nativeMapSrc.includes('onLayout') &&
+      nativeMapSrc.includes('onRegionChangeComplete'),
+    'Native MapView must recalculate screen-space labels on viewport and zoom changes'
+  );
+  assert(
+    webMapSrc.includes('resolveArenaScreenSpaceLabels(') &&
+      webMapSrc.includes('zoomend') &&
+      webMapSrc.includes('ResizeObserver'),
+    'Web MapView must recalculate screen-space labels on viewport and zoom changes'
+  );
+});
+
+check('5. Native & web map views cancel 2s auto-camera on marker tap, polygon tap, anchor tap, pan, zoom & detail sheet', () => {
+  for (const [label, src] of [
+    ['TerritoryMapView', nativeMapSrc],
+    ['TerritoryMapView.web', webMapSrc],
+  ]) {
+    assert(src.includes('cancelAutoSequence'), `${label} must define cancelAutoSequence`);
+    assert(
+      src.includes('baseArenaLayouts') && src.includes('userInteractedRef'),
+      `${label} must isolate baseArenaLayouts from zoom-dependent label recalc`
+    );
+  }
+  assert(
+    nativeMapSrc.includes('styles.polygonAnchorHit') &&
+      (nativeMapSrc.match(/cancelAutoSequence\(\)/g) || []).length >= 7,
+    'Native MapView must wire cancelAutoSequence across Polygon, Anchor, Marker, Pan, Zoom, Fit, and Selected handlers'
+  );
+  assert(
+    webMapSrc.includes('circleMarker') &&
+      (webMapSrc.match(/cancelAutoSequence/g) || []).length >= 8,
+    'Web MapView must wire cancelAutoSequence across polygon, anchor circleMarker, marker, drag/wheel/zoom, and Selected handlers'
+  );
+});
+
+check('6. Leaderboard displays 0.000000 km² for zero-area registered users without filtering them out', () => {
+  const apiSrc = fs.readFileSync(path.join(__dirname, '../src/services/api.ts'), 'utf8');
+  assert(
+    leaderboardScreenSrc.includes("'0.000000 km²'") &&
+      leaderboardScreenSrc.includes("'No territory yet'"),
+    'LeaderboardScreen must format zero-area users cleanly as 0.000000 km²'
+  );
+  assert(
+    apiSrc.includes('/api/territories/leaderboard?page=1&limit='),
+    'Mobile API must query paginated territory leaderboard and loop all pages'
+  );
+});
+
+console.log(`\n====================================`);
+console.log(`ALL SCREEN INVARIANT TESTS PASSED (${passed}/${passed})!`);

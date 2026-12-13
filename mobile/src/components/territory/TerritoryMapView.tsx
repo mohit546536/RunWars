@@ -20,16 +20,17 @@ import { colors, shadows } from '../../theme/colors';
 import { TerritoryRecord } from '../../services/api';
 import {
   DARK_GOOGLE_MAP_STYLE,
-  DEFAULT_TERRITORY_CLUSTER_GAP_KM,
   TerritoryDisplayLayout,
-  buildClusterFrameCoordinates,
+  buildArenaFrameCoordinates,
   buildOpponentPaletteMap,
+  buildOwnerFocusCoordinates,
   calculateTerritoryAreaKm2,
-  clusterTerritoriesByProximity,
-  computeNonOverlappingTerritoryLayouts,
+  computeArenaTerritoryLayouts,
   formatTerritoryArea,
   getTerritoryVisualTheme,
-  haversineDistanceKm,
+  planInitialArenaCameraSequence,
+  resolveArenaScreenSpaceLabels,
+  scheduleArenaCameraSequence,
 } from '../../utils/territory';
 import { getGenderAvatarAsset, getResolvedAvatarSource, isUploadedImageAvatar } from '../../utils/avatars';
 import { TerritoryMapViewProps, TerritoryMapViewRef } from './TerritoryMapView.types';
@@ -50,6 +51,9 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
       territories,
       selectedTerritory,
       currentUserId,
+      topRankedUserId,
+      isScreenFocused = true,
+      cameraSequenceTrigger = 0,
       isLoadingData = false,
       compact = false,
       onSelectTerritory,
@@ -58,16 +62,44 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
   ) => {
     const mapRef = useRef<MapView | null>(null);
     const regionRef = useRef<Region>(FALLBACK_REGION);
-    const hasCenteredRef = useRef(false);
-    const clusterCursorRef = useRef(0);
+    const isMountedRef = useRef(true);
+    const isFocusedRef = useRef(isScreenFocused);
+    const userInteractedRef = useRef(false);
+    const activeSequenceCancelRef = useRef<(() => void) | null>(null);
     const lastOverlayTapRef = useRef(0);
+
+    isFocusedRef.current = isScreenFocused;
+
+    useEffect(() => {
+      isMountedRef.current = true;
+      return () => {
+        isMountedRef.current = false;
+        activeSequenceCancelRef.current?.();
+        activeSequenceCancelRef.current = null;
+      };
+    }, []);
+
+    useEffect(() => {
+      userInteractedRef.current = false;
+    }, [cameraSequenceTrigger]);
 
     const [isMapReady, setIsMapReady] = useState(false);
     const [loadedAvatars, setLoadedAvatars] = useState<Record<string, boolean>>({});
     const [failedAvatars, setFailedAvatars] = useState<Record<string, boolean>>({});
     const [markersSettled, setMarkersSettled] = useState(false);
+    const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
+      width: 360,
+      height: 560,
+    });
+    const [visibleSpan, setVisibleSpan] = useState<{
+      latitudeDelta: number;
+      longitudeDelta: number;
+    } | null>(null);
+    const [measuredLabelSizes, setMeasuredLabelSizes] = useState<
+      Record<string, { width: number; height: number }>
+    >({});
 
-    // Restrict displayed zones exclusively to genuine registered users' owned territories
+    // Restrict displayed territories exclusively to genuine registered users' owned land
     const ownedTerritories = React.useMemo(
       () =>
         territories.filter(
@@ -79,9 +111,33 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
       [territories]
     );
 
+    // Rigid 1:1 polygon arena geometry independent of zoom/viewport so pan/zoom never retriggers camera sequence
+    const baseArenaLayouts = React.useMemo(
+      () => computeArenaTerritoryLayouts(ownedTerritories, currentUserId, topRankedUserId),
+      [ownedTerritories, currentUserId, topRankedUserId]
+    );
+
+    // Recalculate screen-space dp label positions dynamically when viewport dimensions or zoom change
     const territoryLayouts = React.useMemo(
-      () => computeNonOverlappingTerritoryLayouts(ownedTerritories, currentUserId),
-      [ownedTerritories, currentUserId]
+      () =>
+        resolveArenaScreenSpaceLabels(baseArenaLayouts, currentUserId, {
+          widthDp: viewportSize.width,
+          heightDp: viewportSize.height,
+          spanLatDeg: visibleSpan?.latitudeDelta,
+          spanLngDeg: visibleSpan?.longitudeDelta,
+          compact,
+          measuredLabelSizes,
+        }),
+      [
+        baseArenaLayouts,
+        currentUserId,
+        viewportSize.width,
+        viewportSize.height,
+        visibleSpan?.latitudeDelta,
+        visibleSpan?.longitudeDelta,
+        compact,
+        measuredLabelSizes,
+      ]
     );
 
     const layoutByKey = React.useMemo(() => {
@@ -97,119 +153,157 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
       setMarkersSettled(false);
       const t = setTimeout(() => setMarkersSettled(true), 1300);
       return () => clearTimeout(t);
-    }, [territoryLayouts, isMapReady]);
+    }, [baseArenaLayouts, isMapReady, compact]);
+
+    const cancelAutoSequence = useCallback(() => {
+      userInteractedRef.current = true;
+      if (activeSequenceCancelRef.current) {
+        activeSequenceCancelRef.current();
+        activeSequenceCancelRef.current = null;
+      }
+    }, []);
+
+    useEffect(() => {
+      if (selectedTerritory) {
+        cancelAutoSequence();
+      }
+    }, [selectedTerritory, cancelAutoSequence]);
 
     const animateTo = useCallback(
       (coords: { latitude: number; longitude: number }, zoom = 15) => {
         if (!mapRef.current) return;
+        cancelAutoSequence();
         mapRef.current.animateCamera({ center: coords, zoom }, { duration: 450 });
       },
-      []
+      [cancelAutoSequence]
     );
 
-    const fitClusterPoints = useCallback(
-      (clusterList: TerritoryRecord[]) => {
-        if (!mapRef.current || clusterList.length === 0) return;
-
-        const allPoints = buildClusterFrameCoordinates(
-          clusterList,
-          layoutByKey,
-          DEFAULT_TERRITORY_CLUSTER_GAP_KM
-        );
-
-        if (allPoints.length === 0) return;
+    const fitFramePoints = useCallback(
+      (allPoints: { latitude: number; longitude: number }[], animated = true) => {
+        if (!mapRef.current || allPoints.length === 0) return;
         if (allPoints.length === 1) {
-          mapRef.current.animateCamera({ center: allPoints[0], zoom: 17.2 }, { duration: 450 });
+          mapRef.current.animateCamera({ center: allPoints[0], zoom: 16.4 }, { duration: animated ? 550 : 0 });
           return;
         }
-
         mapRef.current.fitToCoordinates(allPoints, {
-          edgePadding: { top: 82, right: 68, bottom: 92, left: 68 },
-          animated: true,
+          edgePadding: compact
+            ? { top: 28, right: 24, bottom: 28, left: 24 }
+            : { top: 82, right: 64, bottom: 92, left: 64 },
+          animated,
         });
       },
-      [layoutByKey]
+      [compact]
     );
 
-    const fitTerritories = useCallback(
-      (list: TerritoryRecord[]) => {
-        if (list.length === 0) return;
-        const clusters = clusterTerritoriesByProximity(
-          list,
-          currentUserId,
-          DEFAULT_TERRITORY_CLUSTER_GAP_KM
-        );
-        if (clusters.length === 0) return;
+    const fitArena = useCallback(() => {
+      cancelAutoSequence();
+      const pts = buildArenaFrameCoordinates(baseArenaLayouts);
+      fitFramePoints(pts, true);
+    }, [baseArenaLayouts, fitFramePoints, cancelAutoSequence]);
 
-        const targetCluster = clusters[clusterCursorRef.current % clusters.length];
-        clusterCursorRef.current = (clusterCursorRef.current + 1) % clusters.length;
-        fitClusterPoints(targetCluster.territories);
-      },
-      [currentUserId, fitClusterPoints]
-    );
-
-    const handleZoom = useCallback(async (delta: number) => {
-      if (!mapRef.current) return;
-      try {
-        const cam = await mapRef.current.getCamera();
-        if (typeof cam?.zoom === 'number' && !isNaN(cam.zoom)) {
-          const nextZoom = Math.min(20, Math.max(3, cam.zoom + delta));
-          mapRef.current.animateCamera({ zoom: nextZoom }, { duration: 220 });
-          return;
+    const handleZoom = useCallback(
+      async (delta: number) => {
+        cancelAutoSequence();
+        if (!mapRef.current) return;
+        try {
+          const cam = await mapRef.current.getCamera();
+          if (typeof cam?.zoom === 'number' && !isNaN(cam.zoom)) {
+            const nextZoom = Math.min(20, Math.max(3, cam.zoom + delta));
+            mapRef.current.animateCamera({ zoom: nextZoom }, { duration: 220 });
+            return;
+          }
+        } catch {
+          // Fallback to region delta scaling if getCamera is unavailable
         }
-      } catch {
-        // Fallback to region delta scaling if getCamera is unavailable
-      }
-      const factor = delta > 0 ? 0.5 : 2;
-      const cur = regionRef.current;
-      const nextRegion: Region = {
-        ...cur,
-        latitudeDelta: Math.min(60, Math.max(0.001, cur.latitudeDelta * factor)),
-        longitudeDelta: Math.min(60, Math.max(0.001, cur.longitudeDelta * factor)),
-      };
-      regionRef.current = nextRegion;
-      mapRef.current.animateToRegion(nextRegion, 220);
-    }, []);
+        const factor = delta > 0 ? 0.5 : 2;
+        const cur = regionRef.current;
+        const nextRegion: Region = {
+          ...cur,
+          latitudeDelta: Math.min(60, Math.max(0.001, cur.latitudeDelta * factor)),
+          longitudeDelta: Math.min(60, Math.max(0.001, cur.longitudeDelta * factor)),
+        };
+        regionRef.current = nextRegion;
+        mapRef.current.animateToRegion(nextRegion, 220);
+      },
+      [cancelAutoSequence]
+    );
 
     useImperativeHandle(ref, () => ({
       animateTo,
-      fitTerritories,
+      fitTerritories: fitArena,
+      fitArena,
       zoomIn: () => handleZoom(1),
       zoomOut: () => handleZoom(-1),
+      cancelAutoSequence,
       invalidateSize: () => {},
     }));
 
-    // Auto-frame owned registered-user territories at readable street/neighborhood scale
+    // Execute unified Arena initial camera sequence (#1 focus -> ~2s -> logged-in user in complete arena)
     useEffect(() => {
-      if (!isMapReady || hasCenteredRef.current) return;
-      if (ownedTerritories.length > 0) {
-        hasCenteredRef.current = true;
-        const clusters = clusterTerritoriesByProximity(
-          ownedTerritories,
-          currentUserId,
-          DEFAULT_TERRITORY_CLUSTER_GAP_KM
-        );
-        if (currentLocation && clusters.length > 0) {
-          const nearby = clusters.find(
-            (c) => haversineDistanceKm(currentLocation, c.center) <= 25
-          );
-          if (nearby) {
-            fitClusterPoints(nearby.territories);
-            return;
-          }
-        }
-        if (clusters.length > 0) {
-          clusterCursorRef.current = clusters.length > 1 ? 1 : 0;
-          fitClusterPoints(clusters[0].territories);
-        }
+      if (!isMapReady || baseArenaLayouts.length === 0) return;
+
+      if (compact) {
+        fitFramePoints(buildArenaFrameCoordinates(baseArenaLayouts), false);
+        return;
       }
-    }, [isMapReady, currentLocation, ownedTerritories, currentUserId, fitClusterPoints]);
+
+      if (!isScreenFocused) {
+        activeSequenceCancelRef.current?.();
+        activeSequenceCancelRef.current = null;
+        return;
+      }
+
+      if (userInteractedRef.current) {
+        return;
+      }
+
+      let localCancelled = false;
+      const plan = planInitialArenaCameraSequence({
+        layouts: baseArenaLayouts,
+        topRankedUserId,
+        currentUserId,
+      });
+
+      const cancelTimer = scheduleArenaCameraSequence({
+        plan,
+        isCancelled: () =>
+          localCancelled || !isMountedRef.current || !isFocusedRef.current || userInteractedRef.current,
+        onInitialFocus: (initialLayout, isAlreadyRankOne) => {
+          const pts = isAlreadyRankOne
+            ? buildArenaFrameCoordinates(baseArenaLayouts, initialLayout)
+            : buildOwnerFocusCoordinates(initialLayout);
+          fitFramePoints(pts, true);
+        },
+        onDelayedTransition: (targetLayout) => {
+          const pts = buildArenaFrameCoordinates(baseArenaLayouts, targetLayout);
+          fitFramePoints(pts, true);
+        },
+      });
+      activeSequenceCancelRef.current = cancelTimer;
+
+      return () => {
+        localCancelled = true;
+        cancelTimer();
+        if (activeSequenceCancelRef.current === cancelTimer) {
+          activeSequenceCancelRef.current = null;
+        }
+      };
+    }, [
+      isMapReady,
+      compact,
+      isScreenFocused,
+      cameraSequenceTrigger,
+      baseArenaLayouts,
+      topRankedUserId,
+      currentUserId,
+      fitFramePoints,
+    ]);
 
     const initialRegion: Region =
-      territoryLayouts.length > 0
+      baseArenaLayouts.length > 0
         ? {
-            latitude: territoryLayouts[0].displayCenter.latitude,
-            longitude: territoryLayouts[0].displayCenter.longitude,
+            latitude: baseArenaLayouts[0].displayCenter.latitude,
+            longitude: baseArenaLayouts[0].displayCenter.longitude,
             latitudeDelta: 0.0045,
             longitudeDelta: 0.0045,
           }
@@ -228,7 +322,19 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
     );
 
     return (
-      <View style={styles.container}>
+      <View
+        style={styles.container}
+        onLayout={(ev) => {
+          const { width, height } = ev.nativeEvent.layout;
+          if (width > 0 && height > 0) {
+            setViewportSize((prev) =>
+              Math.abs(prev.width - width) < 2 && Math.abs(prev.height - height) < 2
+                ? prev
+                : { width, height }
+            );
+          }
+        }}
+      >
         <MapView
           ref={mapRef}
           style={StyleSheet.absoluteFill}
@@ -237,11 +343,30 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
           userInterfaceStyle="dark"
           initialRegion={initialRegion}
           onMapReady={() => setIsMapReady(true)}
+          onPanDrag={cancelAutoSequence}
           onRegionChangeComplete={(r) => {
             regionRef.current = r;
+            if (
+              typeof r.latitudeDelta === 'number' &&
+              typeof r.longitudeDelta === 'number' &&
+              r.latitudeDelta > 0 &&
+              r.longitudeDelta > 0
+            ) {
+              setVisibleSpan((prev) => {
+                if (
+                  prev &&
+                  Math.abs(prev.latitudeDelta - r.latitudeDelta) < r.latitudeDelta * 0.04 &&
+                  Math.abs(prev.longitudeDelta - r.longitudeDelta) < r.longitudeDelta * 0.04
+                ) {
+                  return prev;
+                }
+                return { latitudeDelta: r.latitudeDelta, longitudeDelta: r.longitudeDelta };
+              });
+            }
           }}
           onPress={() => {
             if (Date.now() - lastOverlayTapRef.current < 300) return;
+            cancelAutoSequence();
             if (!compact) onSelectTerritory(null);
           }}
           toolbarEnabled={false}
@@ -319,9 +444,9 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                     <Polygon
                       coordinates={polyPart.coordinates}
                       holes={polyPart.holes.length > 0 ? polyPart.holes : undefined}
-                      strokeColor={isSelected ? 'rgba(255, 255, 255, 0.58)' : theme.glowColor}
+                      strokeColor={isSelected ? 'rgba(255, 255, 255, 0.72)' : theme.glowColor}
                       fillColor="rgba(0, 0, 0, 0)"
-                      strokeWidth={isSelected ? 10 : 8}
+                      strokeWidth={isSelected ? 11 : 8.5}
                       zIndex={isSelected ? 30 : polygonLayerBase}
                       tappable={false}
                     />
@@ -331,35 +456,72 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                       holes={polyPart.holes.length > 0 ? polyPart.holes : undefined}
                       strokeColor={isSelected ? '#FFFFFF' : theme.strokeColor}
                       fillColor={theme.fillColor}
-                      strokeWidth={isSelected ? 3.5 : isMine ? 3 : 2.5}
+                      strokeWidth={isSelected ? 4 : isMine ? 3.2 : 2.8}
                       zIndex={isSelected ? 31 : polygonLayerBase + 1}
                       tappable={!compact}
                       onPress={(ev: any) => {
                         ev?.stopPropagation?.();
                         lastOverlayTapRef.current = Date.now();
+                        cancelAutoSequence();
                         if (!compact) onSelectTerritory(t);
                       }}
                     />
                   </React.Fragment>
                 ))}
 
-                {/* Dashed tether when avatar pin was collision-offset from its polygon center */}
+                {/* Dashed tether + clickable polygon anchor dot when badge was placed outside a small polygon */}
                 {hasCenter &&
                   !compact &&
                   layout.isDisplaced &&
-                  t.center &&
-                  typeof t.center.latitude === 'number' &&
-                  typeof t.center.longitude === 'number' && (
-                    <Polyline
-                      coordinates={[
-                        { latitude: Number(t.center.latitude), longitude: Number(t.center.longitude) },
-                        { latitude: Number(pinCoord.latitude), longitude: Number(pinCoord.longitude) },
-                      ]}
-                      strokeColor={theme.strokeColor}
-                      strokeWidth={1.5}
-                      lineDashPattern={[4, 4]}
-                      zIndex={38}
-                    />
+                  layout.polygonAnchor && (
+                    <>
+                      <Polyline
+                        coordinates={[
+                          {
+                            latitude: Number(layout.polygonAnchor.latitude),
+                            longitude: Number(layout.polygonAnchor.longitude),
+                          },
+                          { latitude: Number(pinCoord.latitude), longitude: Number(pinCoord.longitude) },
+                        ]}
+                        strokeColor={theme.strokeColor}
+                        strokeWidth={1.75}
+                        lineDashPattern={[4, 4]}
+                        zIndex={38}
+                      />
+                      <Marker
+                        coordinate={{
+                          latitude: Number(layout.polygonAnchor.latitude),
+                          longitude: Number(layout.polygonAnchor.longitude),
+                        }}
+                        anchor={{ x: 0.5, y: 0.5 }}
+                        zIndex={isSelected ? 58 : 39}
+                        tracksViewChanges={!markersSettled || isSelected}
+                        onPress={(ev: any) => {
+                          ev?.stopPropagation?.();
+                          lastOverlayTapRef.current = Date.now();
+                          cancelAutoSequence();
+                          onSelectTerritory(t);
+                        }}
+                      >
+                        <View collapsable={false} style={styles.polygonAnchorHit}>
+                          <View
+                            style={[
+                              styles.polygonAnchorGlow,
+                              { backgroundColor: theme.glowColor },
+                            ]}
+                          />
+                          <View
+                            style={[
+                              styles.polygonAnchorDot,
+                              {
+                                backgroundColor: theme.strokeColor,
+                                borderColor: isSelected ? '#FFFFFF' : '#070B1B',
+                              },
+                            ]}
+                          />
+                        </View>
+                      </Marker>
+                    </>
                   )}
 
                 {/* Minimal Geographical Player Avatar + Name & Area Badge */}
@@ -375,10 +537,31 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                     onPress={(ev: any) => {
                       ev?.stopPropagation?.();
                       lastOverlayTapRef.current = Date.now();
+                      cancelAutoSequence();
                       if (!compact) onSelectTerritory(t);
                     }}
                   >
-                    <View collapsable={false} style={styles.playerMarkerRoot}>
+                    <View
+                      collapsable={false}
+                      style={styles.playerMarkerRoot}
+                      onLayout={(ev) => {
+                        const w = Math.round(ev.nativeEvent.layout.width);
+                        const h = Math.round(ev.nativeEvent.layout.height);
+                        if (w > 20 && h > 20) {
+                          setMeasuredLabelSizes((prev) => {
+                            const existing = prev[layout.key];
+                            if (
+                              existing &&
+                              Math.abs(existing.width - w) < 2 &&
+                              Math.abs(existing.height - h) < 2
+                            ) {
+                              return prev;
+                            }
+                            return { ...prev, [layout.key]: { width: w, height: h } };
+                          });
+                        }
+                      }}
+                    >
                       {normalizedRank === '#1' && !compact ? (
                         <View style={styles.crownMarkerWrap}>
                           <Ionicons name="trophy" size={14} color={colors.gold} />
@@ -449,6 +632,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                         ]}
                       >
                         <Text
+                          numberOfLines={1}
                           style={[
                             styles.playerLabelText,
                             compact && styles.playerLabelTextCompact,
@@ -554,6 +738,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     minWidth: 110,
+  },
+  polygonAnchorHit: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  polygonAnchorGlow: {
+    position: 'absolute',
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    opacity: 0.5,
+  },
+  polygonAnchorDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    borderWidth: 2,
   },
   crownMarkerWrap: {
     marginBottom: 2,

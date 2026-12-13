@@ -22,6 +22,7 @@ export interface TerritoryMetrics {
 export interface TerritoryAreaRankInput {
   userId: string;
   areaKm2: number;
+  name?: string;
   dominanceScore?: number;
   territoriesCount?: number;
 }
@@ -39,44 +40,58 @@ export function normalizeComparableAreaKm2(areaKm2: unknown): number {
 }
 
 /**
- * Ranks territory owners strictly descending by underlying captured territory area (km²),
- * excluding users without positive valid area and assigning competition ranks (1, 2, 2, 4)
- * for equal underlying numeric areas.
+ * Ranks eligible users strictly descending by underlying captured territory area (km²),
+ * assigning competition ranks (1, 2, 2, 4) for equal underlying numeric areas.
+ * By default omits zero-area entries (used for map marker ranks); pass `includeZeroArea: true`
+ * to rank every eligible user including zero-territory users at the bottom.
  */
 export function rankTerritoryOwnersByArea<T extends TerritoryAreaRankInput>(
-  entries: T[]
+  entries: T[],
+  options: { includeZeroArea?: boolean } = {}
 ): Array<T & { rank: number; areaKm2: number }> {
-  const deduped = new Map<string, T & { areaKm2: number }>();
+  const { includeZeroArea = false } = options;
+  const aggregated = new Map<string, { item: T; rawAreaKm2: number }>();
 
   for (const entry of entries) {
     if (!entry || !entry.userId) continue;
     const uid = String(entry.userId);
-    const comparableArea = normalizeComparableAreaKm2(entry.areaKm2);
-    if (comparableArea < MIN_TERRITORY_AREA_KM2) {
-      continue;
-    }
+    const rawArea =
+      typeof entry.areaKm2 === 'number' && Number.isFinite(entry.areaKm2) && entry.areaKm2 > 0
+        ? entry.areaKm2
+        : 0;
 
-    const existing = deduped.get(uid);
+    const existing = aggregated.get(uid);
     if (!existing) {
-      deduped.set(uid, { ...entry, userId: uid, areaKm2: comparableArea });
+      aggregated.set(uid, { item: { ...entry, userId: uid }, rawAreaKm2: rawArea });
     } else {
-      deduped.set(uid, {
-        ...existing,
-        ...entry,
-        userId: uid,
-        areaKm2: normalizeComparableAreaKm2(existing.areaKm2 + comparableArea),
+      aggregated.set(uid, {
+        item: { ...existing.item, ...entry, userId: uid },
+        rawAreaKm2: existing.rawAreaKm2 + rawArea,
       });
     }
   }
 
-  const sorted = Array.from(deduped.values()).sort((a, b) => {
+  const normalizedEntries: Array<T & { areaKm2: number }> = [];
+  for (const { item, rawAreaKm2 } of aggregated.values()) {
+    const normalized = normalizeComparableAreaKm2(rawAreaKm2);
+    const comparableArea = normalized < MIN_TERRITORY_AREA_KM2 ? 0 : normalized;
+    if (!includeZeroArea && comparableArea <= 0) {
+      continue;
+    }
+    normalizedEntries.push({
+      ...item,
+      areaKm2: comparableArea,
+    });
+  }
+
+  const sorted = normalizedEntries.sort((a, b) => {
     if (b.areaKm2 !== a.areaKm2) {
       return b.areaKm2 - a.areaKm2;
     }
-    const scoreDiff = Number(b.dominanceScore || 0) - Number(a.dominanceScore || 0);
-    if (scoreDiff !== 0) return scoreDiff;
-    const countDiff = Number(b.territoriesCount || 0) - Number(a.territoriesCount || 0);
-    if (countDiff !== 0) return countDiff;
+    const nameDiff = String(a.name || '').localeCompare(String(b.name || ''), undefined, {
+      sensitivity: 'base',
+    });
+    if (nameDiff !== 0) return nameDiff;
     return a.userId.localeCompare(b.userId);
   });
 

@@ -122,28 +122,6 @@ export const LeaderboardScreen: React.FC<Props> = () => {
     const displayName = item.name || item.username || 'Runner';
     const isCurrent = Boolean(currentUserId && String(item.userId) === String(currentUserId));
 
-    if (activeTab === 'territory') {
-      const zonesCount =
-        typeof item.zonesCount === 'number' && item.zonesCount > 0
-          ? item.zonesCount
-          : typeof item.territoriesCount === 'number'
-            ? item.territoriesCount
-            : 1;
-      const areaLabel = formatTerritoryArea(item.areaKm2);
-      const score = typeof item.dominanceScore === 'number' ? item.dominanceScore : 0;
-      return {
-        rank: item.rank || fallbackRank,
-        name: displayName,
-        initials: getInitialsFromName(displayName),
-        avatarUrl: item.avatarUrl,
-        gender: item.gender,
-        sectorsOrRuns: `${zonesCount} ${zonesCount === 1 ? 'Zone' : 'Zones'}`,
-        scoreOrDist: areaLabel,
-        isCurrentUser: isCurrent,
-        scoreNumber: typeof item.areaKm2 === 'number' ? item.areaKm2 : 0,
-      };
-    }
-
     const runsCount = typeof item.runsCount === 'number' ? item.runsCount : 0;
     const distanceKm = typeof item.totalDistanceKm === 'number' ? item.totalDistanceKm : 0;
     return {
@@ -160,9 +138,9 @@ export const LeaderboardScreen: React.FC<Props> = () => {
   };
 
   const podium = {
-    first: toPodiumRunner(activeList[0], 1),
-    second: toPodiumRunner(activeList[1], 2),
-    third: toPodiumRunner(activeList[2], 3),
+    first: activeTab === 'territory' ? undefined : toPodiumRunner(activeList[0], 1),
+    second: activeTab === 'territory' ? undefined : toPodiumRunner(activeList[1], 2),
+    third: activeTab === 'territory' ? undefined : toPodiumRunner(activeList[2], 3),
   };
 
   const currentUserTerritory =
@@ -303,75 +281,77 @@ export const LeaderboardScreen: React.FC<Props> = () => {
             </GlowingCard>
           ) : (
             <>
-              {/* C. Top Three Players Podium */}
-              <View style={styles.podiumContainer}>
-                {/* #2 Left */}
-                <View style={[styles.podiumCol, !podium.second && styles.podiumColVacant]}>
-                  <PlayerAvatar
-                    name={podium.second?.name}
-                    avatarUrl={podium.second?.avatarUrl}
-                    gender={podium.second?.gender}
-                    size={62}
-                    tone="gold"
-                    badgeText={podium.second ? `#${podium.second.rank}` : undefined}
-                    badgeColor="#CBD5E1"
-                  />
-                  <Text style={styles.podiumName} numberOfLines={1}>
-                    {podium.second ? podium.second.name : 'Unclaimed'}
-                  </Text>
-                  <Text style={styles.podiumMetric} numberOfLines={1}>
-                    {podium.second ? `#${podium.second.rank} • ${podium.second.scoreOrDist}` : 'Open slot'}
-                  </Text>
-                  <Text style={styles.podiumSub} numberOfLines={1}>
-                    {podium.second ? podium.second.sectorsOrRuns : '--'}
-                  </Text>
-                </View>
+              {/* C. Top Three Players Podium (Distance tabs only; Territory renders complete list from #1) */}
+              {activeTab !== 'territory' && (
+                <View style={styles.podiumContainer}>
+                  {/* #2 Left */}
+                  <View style={[styles.podiumCol, !podium.second && styles.podiumColVacant]}>
+                    <PlayerAvatar
+                      name={podium.second?.name}
+                      avatarUrl={podium.second?.avatarUrl}
+                      gender={podium.second?.gender}
+                      size={62}
+                      tone="gold"
+                      badgeText={podium.second ? `#${podium.second.rank}` : undefined}
+                      badgeColor="#CBD5E1"
+                    />
+                    <Text style={styles.podiumName} numberOfLines={1}>
+                      {podium.second ? podium.second.name : 'Unclaimed'}
+                    </Text>
+                    <Text style={styles.podiumMetric} numberOfLines={1}>
+                      {podium.second ? `#${podium.second.rank} • ${podium.second.scoreOrDist}` : 'Open slot'}
+                    </Text>
+                    <Text style={styles.podiumSub} numberOfLines={1}>
+                      {podium.second ? podium.second.sectorsOrRuns : '--'}
+                    </Text>
+                  </View>
 
-                {/* #1 Center Elevated */}
-                <View style={[styles.podiumCol, styles.podiumColCenter]}>
-                  <PlayerAvatar
-                    name={podium.first?.name}
-                    avatarUrl={podium.first?.avatarUrl}
-                    gender={podium.first?.gender}
-                    size={78}
-                    tone="gold"
-                    showCrown
-                    badgeText={podium.first ? `#${podium.first.rank}` : '#1'}
-                    badgeColor={colors.gold}
-                  />
-                  <Text style={[styles.podiumName, styles.podiumNameFirst]} numberOfLines={1}>
-                    {podium.first?.name}
-                  </Text>
-                  <Text style={[styles.podiumMetric, styles.podiumMetricFirst]} numberOfLines={1}>
-                    #{podium.first?.rank || 1} • {podium.first?.scoreOrDist}
-                  </Text>
-                  <Text style={styles.podiumSub} numberOfLines={1}>
-                    {podium.first?.sectorsOrRuns}
-                  </Text>
-                </View>
+                  {/* #1 Center Elevated */}
+                  <View style={[styles.podiumCol, styles.podiumColCenter]}>
+                    <PlayerAvatar
+                      name={podium.first?.name}
+                      avatarUrl={podium.first?.avatarUrl}
+                      gender={podium.first?.gender}
+                      size={78}
+                      tone="gold"
+                      showCrown
+                      badgeText={podium.first ? `#${podium.first.rank}` : '#1'}
+                      badgeColor={colors.gold}
+                    />
+                    <Text style={[styles.podiumName, styles.podiumNameFirst]} numberOfLines={1}>
+                      {podium.first?.name}
+                    </Text>
+                    <Text style={[styles.podiumMetric, styles.podiumMetricFirst]} numberOfLines={1}>
+                      #{podium.first?.rank || 1} • {podium.first?.scoreOrDist}
+                    </Text>
+                    <Text style={styles.podiumSub} numberOfLines={1}>
+                      {podium.first?.sectorsOrRuns}
+                    </Text>
+                  </View>
 
-                {/* #3 Right */}
-                <View style={[styles.podiumCol, !podium.third && styles.podiumColVacant]}>
-                  <PlayerAvatar
-                    name={podium.third?.name}
-                    avatarUrl={podium.third?.avatarUrl}
-                    gender={podium.third?.gender}
-                    size={62}
-                    tone="gold"
-                    badgeText={podium.third ? `#${podium.third.rank}` : undefined}
-                    badgeColor="#FB923C"
-                  />
-                  <Text style={styles.podiumName} numberOfLines={1}>
-                    {podium.third ? podium.third.name : 'Unclaimed'}
-                  </Text>
-                  <Text style={styles.podiumMetric} numberOfLines={1}>
-                    {podium.third ? `#${podium.third.rank} • ${podium.third.scoreOrDist}` : 'Open slot'}
-                  </Text>
-                  <Text style={styles.podiumSub} numberOfLines={1}>
-                    {podium.third ? podium.third.sectorsOrRuns : '--'}
-                  </Text>
+                  {/* #3 Right */}
+                  <View style={[styles.podiumCol, !podium.third && styles.podiumColVacant]}>
+                    <PlayerAvatar
+                      name={podium.third?.name}
+                      avatarUrl={podium.third?.avatarUrl}
+                      gender={podium.third?.gender}
+                      size={62}
+                      tone="gold"
+                      badgeText={podium.third ? `#${podium.third.rank}` : undefined}
+                      badgeColor="#FB923C"
+                    />
+                    <Text style={styles.podiumName} numberOfLines={1}>
+                      {podium.third ? podium.third.name : 'Unclaimed'}
+                    </Text>
+                    <Text style={styles.podiumMetric} numberOfLines={1}>
+                      {podium.third ? `#${podium.third.rank} • ${podium.third.scoreOrDist}` : 'Open slot'}
+                    </Text>
+                    <Text style={styles.podiumSub} numberOfLines={1}>
+                      {podium.third ? podium.third.sectorsOrRuns : '--'}
+                    </Text>
+                  </View>
                 </View>
-              </View>
+              )}
 
               {/* Highlighted Current Authenticated Player Standing */}
               {user && (
@@ -399,16 +379,12 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                       <Text style={styles.userMetaText} numberOfLines={1}>
                         {activeTab === 'territory'
                           ? currentUserTerritory
-                            ? `${
-                                (currentUserTerritory.zonesCount || currentUserTerritory.territoriesCount || 1)
-                              } ${
-                                (currentUserTerritory.zonesCount || currentUserTerritory.territoriesCount || 1) === 1
-                                  ? 'Zone'
-                                  : 'Zones'
-                              } • ${currentUserTerritory.dominanceScore.toLocaleString()} XP`
+                            ? currentUserTerritory.areaKm2 > 0
+                              ? `Captured Territory • Rank #${currentUserTerritory.rank}`
+                              : `No territory yet • Rank #${currentUserTerritory.rank}`
                             : user.privacySettings?.showInLeaderboards === false
                               ? 'Hidden in privacy settings'
-                              : 'No captured territory yet'
+                              : 'No territory yet'
                           : currentUserDistance
                             ? `${currentUserDistance.runsCount} ${
                                 currentUserDistance.runsCount === 1 ? 'Run' : 'Runs'
@@ -423,17 +399,17 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                     {activeTab === 'territory'
                       ? currentUserTerritory
                         ? formatTerritoryArea(currentUserTerritory.areaKm2)
-                        : '0.00 km²'
+                        : '0.000000 km²'
                       : `${(currentUserDistance?.totalDistanceKm ?? 0).toFixed(2)} km`}
                   </Text>
                 </GlowingCard>
               )}
 
-              {/* D. Remaining Rankings List (complete scrollable list below podium) */}
-              {activeList.length > 3 && (
+              {/* D. Complete Scrollable Ranking List (ALL owners #1..#N on Territory; #4..#N below podium on Distance tabs) */}
+              {(activeTab === 'territory' ? activeList.length > 0 : activeList.length > 3) && (
                 <View style={styles.runnerList}>
-                  {activeList.slice(3).map((item: any, idx) => {
-                    const rankNum = item.rank || idx + 4;
+                  {(activeTab === 'territory' ? activeList : activeList.slice(3)).map((item: any, idx) => {
+                    const rankNum = item.rank || (activeTab === 'territory' ? idx + 1 : idx + 4);
                     const isCurrent = Boolean(
                       currentUserId && String(item.userId) === String(currentUserId)
                     );
@@ -441,20 +417,37 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                       activeTab === 'territory'
                         ? formatTerritoryArea(item.areaKm2)
                         : `${(item.totalDistanceKm ?? 0).toFixed(2)} km`;
-                    const zonesCount = item.zonesCount || item.territoriesCount || 0;
                     const metaStr =
                       activeTab === 'territory'
-                        ? `${zonesCount} ${zonesCount === 1 ? 'Zone' : 'Zones'} • ${(item.dominanceScore || 0).toLocaleString()} XP`
+                        ? (item.areaKm2 || 0) > 0
+                          ? 'Captured Area'
+                          : 'No territory yet'
                         : `${item.runsCount || 0} ${
                             (item.runsCount || 0) === 1 ? 'Run' : 'Runs'
                           }`;
+
+                    const isTopThree = activeTab === 'territory' && rankNum <= 3;
+                    const pillBgOverride =
+                      rankNum === 1
+                        ? '#FACC15'
+                        : rankNum === 2
+                          ? '#CBD5E1'
+                          : rankNum === 3
+                            ? '#FB923C'
+                            : undefined;
 
                     return (
                       <View
                         key={item.userId || idx}
                         style={[styles.runnerRowCard, isCurrent && styles.runnerRowCardActive]}
                       >
-                        <Text style={[styles.rowRankNum, isCurrent && { color: colors.neonCyan }]}>
+                        <Text
+                          style={[
+                            styles.rowRankNum,
+                            isTopThree && { color: pillBgOverride },
+                            isCurrent && { color: colors.neonCyan },
+                          ]}
+                        >
                           {rankNum}
                         </Text>
 
@@ -463,7 +456,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                           avatarUrl={item.avatarUrl}
                           gender={item.gender}
                           size={38}
-                          tone={isCurrent ? 'cyan' : 'purple'}
+                          tone={isCurrent ? 'cyan' : isTopThree ? 'gold' : 'purple'}
                         />
 
                         <View style={styles.rowInfo}>
@@ -488,12 +481,14 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                         <View
                           style={[
                             styles.rowRankPill,
+                            isTopThree && { borderColor: pillBgOverride, backgroundColor: `${pillBgOverride}22` },
                             isCurrent && styles.rowRankPillActive,
                           ]}
                         >
                           <Text
                             style={[
                               styles.rowRankPillText,
+                              isTopThree && { color: pillBgOverride },
                               isCurrent && { color: '#070B1B' },
                             ]}
                           >

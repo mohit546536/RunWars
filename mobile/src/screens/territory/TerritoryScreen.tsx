@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { colors, shadows } from '../../theme/colors';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -23,11 +23,11 @@ import {
   EnrichedTerritoryRecord,
   buildOpponentPaletteMap,
   calculateTerritoryAreaKm2,
-  clusterTerritoriesByProximity,
   formatRemainingOwnership,
   formatRunDistanceKm,
   formatTerritoryArea,
   getTerritoryVisualTheme,
+  sortAndRankTerritoryLeaderboard,
   sumVerifiedRunningDistanceKm,
 } from '../../utils/territory';
 import { PlayerAvatar } from '../../components/PlayerAvatar';
@@ -51,6 +51,7 @@ async function fetchAllUserActivities(token: string): Promise<ActivityRecord[]> 
 
 export const TerritoryScreen: React.FC = () => {
   const { user, token } = useAuth();
+  const isScreenFocused = useIsFocused();
 
   const mapRef = useRef<TerritoryMapViewRef | null>(null);
   const fetchSeqRef = useRef(0);
@@ -60,35 +61,21 @@ export const TerritoryScreen: React.FC = () => {
   const [myDistanceKm, setMyDistanceKm] = useState<number | null>(null);
   const [myCompletedRuns, setMyCompletedRuns] = useState<number | null>(null);
   const [resolvedUserId, setResolvedUserId] = useState<string | undefined>(user?.id || user?._id);
+  const [topRankedUserId, setTopRankedUserId] = useState<string | undefined>(undefined);
+  const [cameraSequenceTrigger, setCameraSequenceTrigger] = useState(0);
 
   const [selectedTerritory, setSelectedTerritory] = useState<EnrichedTerritoryRecord | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeClusterIdx, setActiveClusterIdx] = useState(0);
 
   const authUserId = user?.id || user?._id;
   const currentUserId = resolvedUserId || authUserId;
-  const clusters = React.useMemo(
-    () => clusterTerritoriesByProximity(territories, currentUserId),
-    [territories, currentUserId]
-  );
 
-  const handleCycleCluster = useCallback(() => {
-    if (clusters.length === 0) return;
-    const nextIdx = (activeClusterIdx + 1) % clusters.length;
-    setActiveClusterIdx(nextIdx);
-    mapRef.current?.fitTerritories(clusters[nextIdx].territories);
-  }, [clusters, activeClusterIdx]);
-
-  const handleFitActiveCluster = useCallback(() => {
-    if (clusters.length === 0) {
-      mapRef.current?.fitTerritories(territories);
-      return;
-    }
-    const cur = clusters[activeClusterIdx % clusters.length];
-    mapRef.current?.fitTerritories(cur.territories);
-  }, [clusters, activeClusterIdx, territories]);
+  const handleFitArena = useCallback(() => {
+    mapRef.current?.cancelAutoSequence?.();
+    mapRef.current?.fitArena();
+  }, []);
 
   const loadTerritoryData = useCallback(async () => {
     const seq = ++fetchSeqRef.current;
@@ -106,14 +93,24 @@ export const TerritoryScreen: React.FC = () => {
     }
 
     try {
-      const [worldRes, playersRes, activitiesRes, summaryRes] = await Promise.allSettled([
+      const [worldRes, leaderboardRes, playersRes, activitiesRes, summaryRes] = await Promise.allSettled([
         territoryApi.getTerritories(undefined, undefined, undefined, undefined, token),
+        territoryApi.getLeaderboard(),
         territoryApi.getPlayers(token),
         fetchAllUserActivities(token),
         activitiesApi.getSummary(token),
       ]);
 
       if (seq !== fetchSeqRef.current) return;
+
+      const rankedLeaderboard =
+        leaderboardRes.status === 'fulfilled'
+          ? sortAndRankTerritoryLeaderboard(leaderboardRes.value)
+          : [];
+      const rankByOwnerId = new Map<string, number>();
+      rankedLeaderboard.forEach((entry) => {
+        rankByOwnerId.set(String(entry.userId), entry.rank);
+      });
 
       const playerMap: Record<string, RegisteredPlayerRecord> = {};
       let activeUid = authUserId ? String(authUserId) : '';
@@ -169,7 +166,9 @@ export const TerritoryScreen: React.FC = () => {
               ownerPlayer?.gender ||
               item.ownerGender ||
               (activeUid && String(item.ownerId) === activeUid ? user?.gender : undefined);
+            const leaderboardRank = item.ownerId ? rankByOwnerId.get(String(item.ownerId)) : undefined;
             const rawRank =
+              (typeof leaderboardRank === 'number' ? `#${leaderboardRank}` : undefined) ||
               (ownerPlayer && typeof ownerPlayer.territoryRank === 'number'
                 ? `#${ownerPlayer.territoryRank}`
                 : undefined) ||
@@ -200,11 +199,23 @@ export const TerritoryScreen: React.FC = () => {
             };
           });
 
+        const fallbackTop =
+          [...list].sort((a, b) => (b.areaKm2 || 0) - (a.areaKm2 || 0))[0]?.ownerId;
+        const topPositiveOwner = rankedLeaderboard.find((entry) => entry.areaKm2 > 0);
+        const resolvedTopId = topPositiveOwner?.userId
+          ? String(topPositiveOwner.userId)
+          : fallbackTop
+            ? String(fallbackTop)
+            : undefined;
+
+        setTopRankedUserId(resolvedTopId);
         setTerritories(list);
+        setCameraSequenceTrigger((n) => n + 1);
         setSelectedTerritory((prev) =>
           prev ? list.find((item) => item._id === prev._id) || null : null
         );
       } else {
+        setTopRankedUserId(undefined);
         setTerritories([]);
         setError(worldRes.reason?.message || 'Unable to connect to territory servers.');
       }
@@ -226,7 +237,10 @@ export const TerritoryScreen: React.FC = () => {
       const t = setTimeout(() => {
         mapRef.current?.invalidateSize?.();
       }, 160);
-      return () => clearTimeout(t);
+      return () => {
+        clearTimeout(t);
+        mapRef.current?.cancelAutoSequence?.();
+      };
     }, [loadTerritoryData])
   );
 
@@ -309,13 +323,19 @@ export const TerritoryScreen: React.FC = () => {
         {/* Tap outside card backdrop closes the detail sheet */}
         <Pressable
           style={styles.detailBackdrop}
-          onPress={() => setSelectedTerritory(null)}
+          onPress={() => {
+            mapRef.current?.cancelAutoSequence?.();
+            setSelectedTerritory(null);
+          }}
           accessibilityLabel="Dismiss territory details"
         />
 
         <View
           style={[styles.detailSheet, { borderColor: theme.strokeColor }]}
-          onStartShouldSetResponder={() => true}
+          onStartShouldSetResponder={() => {
+            mapRef.current?.cancelAutoSequence?.();
+            return true;
+          }}
         >
           <View style={styles.detailHeader}>
             <View style={styles.detailHeaderLeft}>
@@ -352,7 +372,10 @@ export const TerritoryScreen: React.FC = () => {
             </View>
 
             <TouchableOpacity
-              onPress={() => setSelectedTerritory(null)}
+              onPress={() => {
+                mapRef.current?.cancelAutoSequence?.();
+                setSelectedTerritory(null);
+              }}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               accessibilityLabel="Close territory details"
             >
@@ -440,70 +463,54 @@ export const TerritoryScreen: React.FC = () => {
           </TouchableOpacity>
         </View>
 
-        {/* Full-Height Geographical Background + Player Territory Boundaries */}
+        {/* Full-Height Shared Territory Arena Map */}
         <View style={styles.mapWrap}>
           <TerritoryMapView
             ref={mapRef}
             territories={territories}
             selectedTerritory={selectedTerritory}
             currentUserId={currentUserId}
+            topRankedUserId={topRankedUserId}
+            isScreenFocused={isScreenFocused}
+            cameraSequenceTrigger={cameraSequenceTrigger}
             isLoadingData={isLoading}
             onSelectTerritory={setSelectedTerritory}
           />
 
-          {/* Compact Battle Zone & Interactive Zoom Controls */}
+          {/* Compact Arena Zoom & Fit-All Controls */}
           {!isLoading && !error && territories.length > 0 && !selectedTerritory ? (
-            <>
-              {clusters.length > 0 && (
-                <TouchableOpacity
-                  style={styles.zoneChip}
-                  onPress={clusters.length > 1 ? handleCycleCluster : handleFitActiveCluster}
-                  activeOpacity={0.85}
-                  accessibilityLabel={
-                    clusters.length > 1 ? 'Switch territory battle zone' : 'Center territory zone'
-                  }
-                >
-                  <Ionicons name="navigate-circle" size={16} color={colors.neonCyan} />
-                  <Text style={styles.zoneChipText} numberOfLines={1}>
-                    {clusters.length > 1
-                      ? `Zone ${(activeClusterIdx % clusters.length) + 1}/${clusters.length}: ${
-                          clusters[activeClusterIdx % clusters.length].label
-                        }`
-                      : clusters[0].label}
-                  </Text>
-                  {clusters.length > 1 && (
-                    <Ionicons name="chevron-forward" size={14} color={colors.textSecondary} />
-                  )}
-                </TouchableOpacity>
-              )}
-
-              <View style={styles.mapControlsCol}>
-                <TouchableOpacity
-                  style={styles.mapCtrlBtn}
-                  onPress={() => mapRef.current?.zoomIn()}
-                  activeOpacity={0.8}
-                  accessibilityLabel="Zoom in"
-                >
-                  <Ionicons name="add" size={18} color="#FFFFFF" />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.mapCtrlBtn}
-                  onPress={() => mapRef.current?.zoomOut()}
-                  activeOpacity={0.8}
-                  accessibilityLabel="Zoom out"
-                >
-                  <Ionicons name="remove" size={18} color="#FFFFFF" />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.mapCtrlBtn}
-                  onPress={handleFitActiveCluster}
-                  activeOpacity={0.8}
-                  accessibilityLabel="Fit active territory zone"
-                >
-                  <Ionicons name="scan-outline" size={17} color={colors.neonCyan} />
-                </TouchableOpacity>
-              </View>
-            </>
+            <View style={styles.mapControlsCol}>
+              <TouchableOpacity
+                style={styles.mapCtrlBtn}
+                onPress={() => {
+                  mapRef.current?.cancelAutoSequence?.();
+                  mapRef.current?.zoomIn();
+                }}
+                activeOpacity={0.8}
+                accessibilityLabel="Zoom in"
+              >
+                <Ionicons name="add" size={18} color="#FFFFFF" />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.mapCtrlBtn}
+                onPress={() => {
+                  mapRef.current?.cancelAutoSequence?.();
+                  mapRef.current?.zoomOut();
+                }}
+                activeOpacity={0.8}
+                accessibilityLabel="Zoom out"
+              >
+                <Ionicons name="remove" size={18} color="#FFFFFF" />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.mapCtrlBtn}
+                onPress={handleFitArena}
+                activeOpacity={0.8}
+                accessibilityLabel="Fit territory arena"
+              >
+                <Ionicons name="scan-outline" size={17} color={colors.neonCyan} />
+              </TouchableOpacity>
+            </View>
           ) : null}
 
           {/* Connection / Auth Error State */}
@@ -577,29 +584,6 @@ const styles = StyleSheet.create({
     position: 'relative',
     overflow: 'hidden',
     backgroundColor: colors.background,
-  },
-  zoneChip: {
-    position: 'absolute',
-    top: 12,
-    left: 12,
-    maxWidth: '72%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(11, 18, 40, 0.92)',
-    borderWidth: 1,
-    borderColor: 'rgba(39, 232, 255, 0.4)',
-    borderRadius: 18,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    zIndex: 18,
-    ...shadows.md,
-  },
-  zoneChipText: {
-    color: '#F1F5F9',
-    fontSize: 11.5,
-    fontWeight: '800',
-    flexShrink: 1,
   },
   mapControlsCol: {
     position: 'absolute',
