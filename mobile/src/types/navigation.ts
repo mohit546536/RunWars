@@ -49,4 +49,5 @@ export type RootStackParamList = {
   StreakDetails: undefined;
   Notifications: undefined;
   AdminDashboard: undefined;
+  AiCoach: undefined;
 };

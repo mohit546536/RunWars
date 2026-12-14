@@ -118,3 +118,50 @@ export function validateProductionEnv(mailConfigured: boolean): EnvValidationSum
     mailConfigured,
   };
 }
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(process.env.GEMINI_API_KEY?.trim());
+}
+
+export function getGeminiModel(): string {
+  const configured = process.env.GEMINI_MODEL?.trim();
+  return configured || 'gemini-3.8-flash';
+}
+
+export function getGeminiTimeoutMs(): number {
+  const raw = Number(process.env.GEMINI_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw >= 3000 && raw <= 60000) {
+    return Math.floor(raw);
+  }
+  return 20000;
+}
+
+export function getGeminiMaxOutputTokens(): number {
+  const raw = Number(process.env.GEMINI_MAX_OUTPUT_TOKENS);
+  if (Number.isFinite(raw) && raw >= 500 && raw <= 4096) {
+    return Math.floor(raw);
+  }
+  return 1800;
+}
+
+export type GeminiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
+export function getGeminiThinkingLevel(): GeminiThinkingLevel {
+  const raw = process.env.GEMINI_THINKING_LEVEL?.trim().toLowerCase();
+  if (raw === 'minimal' || raw === 'low' || raw === 'medium' || raw === 'high') {
+    return raw;
+  }
+  return 'low';
+}
+
+export function getAiRateLimitConfig(): { maxRequests: number; windowMs: number } {
+  const rawMax = Number(process.env.AI_RATE_LIMIT_MAX);
+  const rawWindow = Number(process.env.AI_RATE_LIMIT_WINDOW_MS);
+  return {
+    maxRequests: Number.isFinite(rawMax) && rawMax >= 1 && rawMax <= 500 ? Math.floor(rawMax) : 15,
+    windowMs:
+      Number.isFinite(rawWindow) && rawWindow >= 1000 && rawWindow <= 86400000
+        ? Math.floor(rawWindow)
+        : 10 * 60 * 1000,
+  };
+}

@@ -4,7 +4,7 @@
   "description": "RunWars Backend - Authentication & Gamified Fitness API",
   "main": "dist/index.js",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "scripts": {
     "build": "tsc",
@@ -16,9 +16,11 @@
     "test:events": "node dist/test-events-gamification.js",
     "test:territory": "node dist/test-territory-leaderboard.js",
     "test:otp": "node dist/test-otp-security.js",
+    "test:ai": "node dist/test-ai-coach.js",
     "setup:admin": "tsx src/scripts/promoteAdmin.ts"
   },
   "dependencies": {
+    "@google/genai": "^3.9.0",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

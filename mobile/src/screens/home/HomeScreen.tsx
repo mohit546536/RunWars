@@ -302,6 +302,37 @@ export const HomeScreen: React.FC<Props> = ({ navigation }) => {
             </View>
           </GlowingCard>
 
+          {/* B2. AI Fitness Coach Card (Powered by Gemini API; local chat history only) */}
+          <TouchableOpacity
+            activeOpacity={0.86}
+            onPress={() => navigation.navigate('AiCoach')}
+            accessibilityRole="button"
+            accessibilityLabel="Open AI Fitness Coach"
+            style={styles.aiCoachCardWrap}
+          >
+            <GlowingCard glow="purple" style={styles.aiCoachCard}>
+              <View style={styles.aiCoachLeft}>
+                <View style={styles.aiCoachIconWrap}>
+                  <Ionicons name="sparkles" size={22} color="#27E8FF" />
+                </View>
+                <View style={styles.aiCoachCopy}>
+                  <View style={styles.aiCoachTitleRow}>
+                    <Text style={styles.aiCoachTitle}>AI Fitness Coach</Text>
+                    <View style={styles.aiCoachBadge}>
+                      <Text style={styles.aiCoachBadgeText}>GEMINI</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.aiCoachSub} numberOfLines={2}>
+                    Ask for training plans, pacing tips, nutrition advice, or a review of your recent runs.
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.aiCoachArrowWrap}>
+                <Ionicons name="chevron-forward" size={18} color={colors.neonCyan} />
+              </View>
+            </GlowingCard>
+          </TouchableOpacity>
+
           {/* C. Today's Activity (Primary section directly above Territory Overview) */}
           <SectionHeader title="Today's Activity" accentColor={colors.neonCyan} />
 
@@ -605,6 +636,74 @@ const styles = StyleSheet.create({
   },
   containerWrapperDesktop: {
     maxWidth: 720,
+  },
+  aiCoachCardWrap: {
+    marginBottom: 16,
+  },
+  aiCoachCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    gap: 12,
+  },
+  aiCoachLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  aiCoachIconWrap: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: 'rgba(39, 232, 255, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(39, 232, 255, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  aiCoachCopy: {
+    flex: 1,
+  },
+  aiCoachTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 3,
+  },
+  aiCoachTitle: {
+    color: colors.textPrimary,
+    fontSize: 15.5,
+    fontWeight: '800',
+  },
+  aiCoachBadge: {
+    backgroundColor: 'rgba(167, 107, 255, 0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(167, 107, 255, 0.45)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  aiCoachBadgeText: {
+    color: '#D8B4FE',
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  aiCoachSub: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  aiCoachArrowWrap: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(39, 232, 255, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   topHeader: {
     flexDirection: 'row',

@@ -20,6 +20,7 @@ import { pointsRouter } from './routes/points';
 import { streakRouter } from './routes/streak';
 import { notificationsRouter } from './routes/notifications';
 import { adminRouter } from './routes/admin';
+import { aiRouter } from './routes/ai';
 import { ensurePrimaryAdminRole } from './config/adminSetup';
 import {
   syncEventLifecycles,
@@ -86,6 +87,7 @@ app.use('/api/points', pointsRouter);
 app.use('/api/streak', streakRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/admin', adminRouter);
+app.use('/api/ai', aiRouter);
 
 // 404 & Centralized Error Handlers
 app.use(notFoundHandler);

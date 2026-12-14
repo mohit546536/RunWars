@@ -1619,3 +1619,62 @@ export const adminApi = {
   },
 };
 
+export interface AiChatApiHistoryTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface AiChatApiResponse {
+  reply: string;
+  model: string;
+  contextUsed: boolean;
+  remainingRequests?: number;
+}
+
+export const aiApi = {
+  /**
+   * Sends a message (plus minimal recent conversation turns only) to POST /api/ai/chat.
+   * Never sends userId; backend derives identity strictly from the Bearer JWT.
+   */
+  async sendMessage(
+    token: string,
+    payload: { message: string; history?: AiChatApiHistoryTurn[] },
+    timeoutMs = 30000
+  ): Promise<AiChatApiResponse> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await apiFetch('/api/ai/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          message: payload.message,
+          history: payload.history || [],
+        }),
+        signal: controller.signal,
+      });
+      const json: any = await handleResponse(res);
+      if (typeof json?.reply !== 'string' || !json.reply.trim()) {
+        throw new Error('The AI coach returned an empty response. Please try again.');
+      }
+      return {
+        reply: json.reply,
+        model: String(json.model || ''),
+        contextUsed: Boolean(json.contextUsed),
+        remainingRequests:
+          typeof json.remainingRequests === 'number' ? json.remainingRequests : undefined,
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw new Error('The AI coach took too long to respond. Please try again.');
+      }
+      throw formatNetworkError(err);
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+};
+

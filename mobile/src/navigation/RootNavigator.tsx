@@ -21,6 +21,7 @@ import { PointsHistoryScreen } from '../screens/gamification/PointsHistoryScreen
 import { StreakDetailsScreen } from '../screens/gamification/StreakDetailsScreen';
 import { NotificationsScreen } from '../screens/gamification/NotificationsScreen';
 import { AdminDashboardScreen } from '../screens/admin/AdminDashboardScreen';
+import { AiCoachScreen } from '../screens/ai/AiCoachScreen';
 import { useAuth, isProfileComplete } from '../context/AuthContext';
 import { colors } from '../theme/colors';
 
@@ -122,6 +123,11 @@ export const RootNavigator: React.FC = () => {
             <RootStack.Screen
               name="AdminDashboard"
               component={AdminDashboardScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <RootStack.Screen
+              name="AiCoach"
+              component={AiCoachScreen}
               options={{ animation: 'slide_from_right' }}
             />
           </>
