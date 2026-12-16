@@ -13,7 +13,10 @@ import { authRouter } from './routes/auth';
 import { healthRouter } from './routes/health';
 import { activitiesRouter } from './routes/activities';
 import { leaderboardRouter } from './routes/leaderboard';
-import { territoryRouter } from './routes/territory';
+import {
+  territoryRouter,
+  ensureLegacyTerritoriesConsolidatedOnStartup,
+} from './routes/territory';
 import { runnersRouter } from './routes/runners';
 import { eventsRouter } from './routes/events';
 import { pointsRouter } from './routes/points';
@@ -113,6 +116,19 @@ async function startServer(port: number = PORT): Promise<any> {
       );
     } catch (adminErr: any) {
       console.error('[PrimaryAdminSetup Warning]', adminErr?.message || adminErr);
+    }
+
+    try {
+      const startupTerritoryStatus = await ensureLegacyTerritoriesConsolidatedOnStartup();
+      if (startupTerritoryStatus.status === 'clean' && startupTerritoryStatus.needsActivitySync) {
+        console.log('🗺️  Territory Startup Check: canonical data clean; routine pending activity sync left to normal sync flow.');
+      } else if (startupTerritoryStatus.status === 'consolidated') {
+        console.log(
+          `🗺️  Territory Startup Check: consolidated legacy data (duplicateOwners=${startupTerritoryStatus.duplicateOwnersCount ?? 0}, nonCanonicalDocs=${startupTerritoryStatus.nonCanonicalDocsCount ?? 0}).`
+        );
+      }
+    } catch (territoryErr: any) {
+      console.error('[TerritoryStartupConsolidation Warning]', territoryErr?.message || territoryErr);
     }
 
     await syncEventLifecycles();

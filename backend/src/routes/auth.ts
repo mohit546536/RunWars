@@ -336,7 +336,7 @@ authRouter.post('/login', async (req: Request, res: Response): Promise<any> => {
     }
 
     const normalizedEmail = email.trim().toLowerCase();
-    const user = await User.findOne({ email: normalizedEmail });
+    const user = await User.findOne({ email: normalizedEmail }).lean();
 
     if (!user) {
       return res.status(400).json({ success: false, message: 'Invalid email or password.' });
@@ -466,7 +466,7 @@ authRouter.post('/forgot-password', async (req: Request, res: Response): Promise
     }
 
     const normalizedEmail = email.trim().toLowerCase();
-    const user = await User.findOne({ email: normalizedEmail });
+    const user = await User.findOne({ email: normalizedEmail }).lean();
 
     if (!user) {
       return res.status(404).json({

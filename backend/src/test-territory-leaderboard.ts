@@ -423,10 +423,17 @@ async function runTests() {
       assert.strictEqual(afterNewLb.data.data.length, 34);
       assert(afterNewLb.data.data.some((r: any) => String(r.userId) === String(freshUser.user._id) && r.areaKm2 === 0));
 
-      // Check GET /api/territories still returns positive territory owners (30 + multiTinyUser = 31) and NO 0-area users
+      // Check GET /api/territories returns positive territories only (30 canonical + 3 unconsolidated legacy docs for multiTinyUser = 33 docs, 31 distinct owners) and NO 0-area users
       const worldRes = await apiReq(baseUrl, 'GET', '/api/territories');
       assert.strictEqual(worldRes.status, 200);
-      assert.strictEqual(worldRes.data.data.length, 31, 'World map must return positive territories only, never 0-area users');
+      assert.strictEqual(worldRes.data.data.length, 33, 'World map must return all positive territory docs without auto-consolidating legacy docs');
+      const uniqueWorldOwners = new Set(worldRes.data.data.map((t: any) => String(t.ownerId)));
+      assert.strictEqual(uniqueWorldOwners.size, 31, 'World map must represent 31 positive territory owners only, never 0-area users');
+      assert.strictEqual(
+        await Territory.countDocuments({ ownerId: multiTinyUser.user._id }),
+        3,
+        'GET endpoints must leave legacy territory documents untouched when migration flag is disabled'
+      );
       const topWorld = worldRes.data.data.find((t: any) => t.ownerId === String(rows[0].userId));
       assert.strictEqual(topWorld.ownerRank, `#${rows[0].rank}`);
 

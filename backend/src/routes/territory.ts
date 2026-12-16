@@ -45,17 +45,198 @@ function withTerritoryLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Single source of truth authorizing legacy multi-document territory consolidation.
+ * Never enabled implicitly during startup, GET reads, or routine claims/sync.
+ */
+function isLegacyTerritoryConsolidationAuthorized(): boolean {
+  return process.env.ALLOW_STARTUP_TERRITORY_CONSOLIDATION === 'true';
+}
+
+let hasLoggedDeferredConsolidationWarning = false;
+
+function logDeferredConsolidationWarning(context: string, details?: string): void {
+  if (hasLoggedDeferredConsolidationWarning) return;
+  hasLoggedDeferredConsolidationWarning = true;
+  console.warn(
+    `[TerritoryMigrationGuard] Legacy/non-canonical territory data detected during ${context}${details ? ` (${details})` : ''}. Automatic merge/deletion/clipping is disabled; run an approved migration after backup or explicitly set ALLOW_STARTUP_TERRITORY_CONSOLIDATION=true.`
+  );
+}
+
+/**
+ * Tracks activities that were already evaluated during background sync and rejected by
+ * validateRunForTerritory (e.g., straight-line/invalid GPS). Keyed by activityId -> updatedAtMs.
+ * Bounded so memory stays flat; POST /api/territories/claim always validates directly against MongoDB.
+ */
+const MAX_SKIPPED_INVALID_IDS = 500;
+const skippedInvalidActivityIds = new Map<string, number>();
+
+export function invalidateTerritorySyncSkipCache(activityId?: string): void {
+  if (activityId) {
+    skippedInvalidActivityIds.delete(activityId);
+    return;
+  }
+  skippedInvalidActivityIds.clear();
+}
+
+function recordSkippedInvalidActivity(act: any): void {
+  const id = String(act?._id || '');
+  if (!id) return;
+  const updatedMs = act?.updatedAt ? new Date(act.updatedAt).getTime() : 0;
+  if (skippedInvalidActivityIds.size >= MAX_SKIPPED_INVALID_IDS && !skippedInvalidActivityIds.has(id)) {
+    const oldestKey = skippedInvalidActivityIds.keys().next().value;
+    if (oldestKey) skippedInvalidActivityIds.delete(oldestKey);
+  }
+  skippedInvalidActivityIds.set(id, updatedMs);
+}
+
+/**
+ * Single-flight coalescing pointer so concurrent read requests that genuinely need sync
+ * wait on one shared sync execution instead of queueing N duplicate full-collection scans.
+ */
+let inFlightTerritorySync: Promise<void> | null = null;
+
+/**
+ * Checks whether a Territory record already carries canonical MultiPolygon geometry and stored metrics
+ * so read endpoints can avoid re-running expensive polygon clipping/area recomputation.
+ */
+function hasCanonicalMultiPolygonMetrics(t: any): boolean {
+  return Boolean(
+    t &&
+      t.geometry?.type === 'MultiPolygon' &&
+      Array.isArray(t.geometry.coordinates) &&
+      t.geometry.coordinates.length > 0 &&
+      typeof t.areaKm2 === 'number' &&
+      Number.isFinite(t.areaKm2) &&
+      t.areaKm2 > 0
+  );
+}
+
+function extractOuterRingsLatLng(coords: any): Array<{ latitude: number; longitude: number }[]> {
+  if (!Array.isArray(coords)) return [];
+  const rings: Array<{ latitude: number; longitude: number }[]> = [];
+  for (const poly of coords) {
+    const outer = Array.isArray(poly) && Array.isArray(poly[0]) ? poly[0] : null;
+    if (!outer || outer.length < 3) continue;
+    const mapped = outer
+      .filter(
+        (pt: any) =>
+          Array.isArray(pt) &&
+          typeof pt[0] === 'number' &&
+          typeof pt[1] === 'number' &&
+          Number.isFinite(pt[0]) &&
+          Number.isFinite(pt[1])
+      )
+      .map((pt: any) => ({ latitude: Number(pt[1]), longitude: Number(pt[0]) }));
+    if (mapped.length >= 3) rings.push(mapped);
+  }
+  return rings;
+}
+
+/**
+ * Resolves exact numeric area (km²) and MultiPolygon island count without transferring or
+ * re-evaluating polygon geometries for canonical records. Falls back to full geometry calculation
+ * for any legacy/incomplete records passed via `geometryById`.
+ */
+async function loadTerritoryAreaStats(
+  leanDocs: any[],
+  options: { includeZonesCount?: boolean } = {}
+): Promise<Map<string, { areaKm2: number; zonesCount: number }>> {
+  const result = new Map<string, { areaKm2: number; zonesCount: number }>();
+  const legacyIds: any[] = [];
+
+  for (const t of leanDocs) {
+    if (!t?._id) continue;
+    const idStr = String(t._id);
+    const hasPositiveArea =
+      typeof t.areaKm2 === 'number' && Number.isFinite(t.areaKm2) && t.areaKm2 > 0;
+    const hasCanonicalType = t.geometry?.type === 'MultiPolygon';
+    const hasZonesCount =
+      !options.includeZonesCount ||
+      (typeof t.polygonsCount === 'number' && Number.isFinite(t.polygonsCount) && t.polygonsCount >= 1);
+
+    if (hasPositiveArea && hasCanonicalType && hasZonesCount) {
+      result.set(idStr, {
+        areaKm2: t.areaKm2,
+        zonesCount: Number(t.polygonsCount || 1),
+      });
+    } else {
+      legacyIds.push(t._id);
+    }
+  }
+
+  if (legacyIds.length > 0) {
+    const legacyDocs = await Territory.find({ _id: { $in: legacyIds } })
+      .select('_id boundary geometry areaKm2 polygonsCount')
+      .lean();
+    for (const doc of legacyDocs) {
+      const mp = extractMultiPolygonFromRecord(doc);
+      const area =
+        mp.length > 0
+          ? calculateMultiPolygonAreaKm2(mp)
+          : typeof doc.areaKm2 === 'number' && Number.isFinite(doc.areaKm2) && doc.areaKm2 > 0
+            ? doc.areaKm2
+            : 0;
+      const zones = mp.length > 0 ? mp.length : Number(doc.polygonsCount || (area > 0 ? 1 : 0));
+      result.set(String(doc._id), { areaKm2: area, zonesCount: zones });
+    }
+  }
+
+  return result;
+}
+
+/**
  * Normalizes a Territory record for API clients with full MultiPolygon geometry,
  * polygons[], primary boundary[], interior anchor center, and cumulative areaKm2.
+ * Uses a fast zero-clipping path for already-canonical records.
  */
 function formatTerritoryForClient(t: any) {
-  const multiPoly = extractMultiPolygonFromRecord(t);
-  const metrics = buildTerritoryMetrics(multiPoly);
-
   const fallbackCenter =
     t.center && typeof t.center.latitude === 'number' && typeof t.center.longitude === 'number'
       ? { latitude: Number(t.center.latitude), longitude: Number(t.center.longitude) }
       : { latitude: 28.6139, longitude: 77.209 };
+
+  if (
+    hasCanonicalMultiPolygonMetrics(t) &&
+    t.center &&
+    typeof t.center.latitude === 'number' &&
+    typeof t.center.longitude === 'number' &&
+    Array.isArray(t.boundary) &&
+    t.boundary.length >= 3
+  ) {
+    const polygons = extractOuterRingsLatLng(t.geometry.coordinates);
+    if (polygons.length > 0) {
+      return {
+        _id: String(t._id),
+        cellId:
+          t.cellId ||
+          (t.ownerId ? getUserTerritoryCellId(String(t.ownerId)) : `cell_${String(t._id)}`),
+        ownerId: t.ownerId ? String(t.ownerId) : '',
+        ownerName: t.ownerName || t.name || 'Unclaimed',
+        ownerUsername: t.ownerUsername || 'unclaimed',
+        center: { latitude: Number(t.center.latitude), longitude: Number(t.center.longitude) },
+        boundary: t.boundary.map((p: any) => ({
+          latitude: Number(p.latitude),
+          longitude: Number(p.longitude),
+        })),
+        polygons,
+        geometry: {
+          type: 'MultiPolygon' as const,
+          coordinates: t.geometry.coordinates,
+        },
+        areaKm2: t.areaKm2,
+        polygonsCount:
+          typeof t.polygonsCount === 'number' && Number.isFinite(t.polygonsCount) && t.polygonsCount >= 1
+            ? t.polygonsCount
+            : polygons.length,
+        score: t.score || 100,
+        defenseCount: t.defenseCount || 0,
+        capturedAt: t.capturedAt || t.updatedAt || t.createdAt || new Date(),
+      };
+    }
+  }
+
+  const multiPoly = extractMultiPolygonFromRecord(t);
+  const metrics = buildTerritoryMetrics(multiPoly);
 
   return {
     _id: String(t._id),
@@ -267,8 +448,10 @@ async function evaluateActivityToUnifiedTerritory(activity: any, user: any): Pro
     return { claimedCount: 0, conqueredCount: 0, reinforcedCount: 0, pointsEarned: 0, territories: [] };
   }
 
-  // Ensure no legacy duplicates remain before evaluating ownership changes
-  await consolidateLegacyTerritories();
+  // Only run legacy consolidation when explicitly authorized via migration flag
+  if (isLegacyTerritoryConsolidationAuthorized()) {
+    await consolidateLegacyTerritories();
+  }
 
   // 1. Handle rival ownership and takeover where newly captured geometry overlaps another player
   const rivals = await Territory.find({ ownerId: { $ne: user._id } });
@@ -305,7 +488,9 @@ async function evaluateActivityToUnifiedTerritory(activity: any, user: any): Pro
   const ownerHandle =
     user.username || (user.email && String(user.email).includes('@') ? String(user.email).split('@')[0] : 'runner');
 
-  const existingMine = await Territory.findOne({ ownerId: user._id });
+  const existingCandidates = await Territory.find({ ownerId: user._id }).limit(2);
+  const existingMine =
+    existingCandidates.find((d) => d.cellId === canonicalCellId) || existingCandidates[0] || null;
 
   let claimedCount = 0;
   let reinforcedCount = 0;
@@ -385,6 +570,7 @@ export async function recalculateTerritoriesForUser(userId: string): Promise<voi
     return;
   }
 
+  invalidateTerritorySyncSkipCache();
   return withTerritoryLock(async () => {
     const user = await User.findById(userId).lean();
     if (!user) {
@@ -530,46 +716,226 @@ export async function recalculateTerritoriesForUser(userId: string): Promise<voi
 }
 
 /**
- * Consolidates legacy multi-doc territories and evaluates pending genuine completed activities
- * belonging to verified RunWars users into unified per-user logical territories.
+ * Fast lock-free metadata check (no geometry or routeCoordinates transferred) to determine
+ * whether legacy multi-document territory consolidation or unevaluated run evaluation is needed.
+ */
+async function hasPendingTerritorySyncWork(): Promise<{
+  needsConsolidation: boolean;
+  needsActivitySync: boolean;
+}> {
+  const skippedIds = Array.from(skippedInvalidActivityIds.keys())
+    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+
+  const activityFilter: any = {
+    territoryEvaluated: { $ne: true },
+    completedAt: { $ne: null },
+    distanceKm: { $gte: MIN_TERRITORY_RUN_DISTANCE_KM },
+  };
+  if (skippedIds.length > 0) {
+    activityFilter._id = { $nin: skippedIds };
+  }
+
+  const [pendingActivityDoc, duplicateOwnerAgg, nonCanonicalTerritory] = await Promise.all([
+    Activity.exists(activityFilter),
+    Territory.aggregate([
+      { $match: { ownerId: { $ne: null } } },
+      { $group: { _id: '$ownerId', count: { $sum: 1 } } },
+      { $match: { count: { $gt: 1 } } },
+      { $limit: 1 },
+    ]),
+    Territory.exists({
+      ownerId: { $ne: null },
+      $or: [
+        { 'geometry.type': { $ne: 'MultiPolygon' } },
+        { areaKm2: { $exists: false } },
+        { areaKm2: null },
+        { cellId: { $not: /^user_/ } },
+      ],
+    }),
+  ]);
+
+  return {
+    needsConsolidation: duplicateOwnerAgg.length > 0 || Boolean(nonCanonicalTerritory),
+    needsActivitySync: Boolean(pendingActivityDoc),
+  };
+}
+
+export interface StartupConsolidationResult {
+  status: 'clean' | 'migration_required' | 'consolidated';
+  ranConsolidation: boolean;
+  needsConsolidation: boolean;
+  needsActivitySync: boolean;
+  duplicateOwnersCount?: number;
+  nonCanonicalDocsCount?: number;
+}
+
+/**
+ * Safe startup territory check:
+ * 1. Always runs the lightweight indexed metadata check (`hasPendingTerritorySyncWork`) first,
+ *    avoiding full geometry loading when no legacy consolidation is needed.
+ * 2. Distinguishes routine pending activity sync (`needsActivitySync`) from legacy consolidation
+ *    (`needsConsolidation`).
+ * 3. When legacy/non-canonical records exist, does NOT automatically merge or delete production
+ *    documents on startup unless `ALLOW_STARTUP_TERRITORY_CONSOLIDATION=true` is explicitly set
+ *    after backup and migration approval.
+ */
+export async function ensureLegacyTerritoriesConsolidatedOnStartup(): Promise<StartupConsolidationResult> {
+  const { needsConsolidation, needsActivitySync } = await hasPendingTerritorySyncWork();
+
+  if (!needsConsolidation) {
+    return {
+      status: 'clean',
+      ranConsolidation: false,
+      needsConsolidation: false,
+      needsActivitySync,
+    };
+  }
+
+  const [duplicateOwnersAgg, nonCanonicalDocsCount] = await Promise.all([
+    Territory.aggregate([
+      { $match: { ownerId: { $ne: null } } },
+      { $group: { _id: '$ownerId', count: { $sum: 1 } } },
+      { $match: { count: { $gt: 1 } } },
+      { $count: 'total' },
+    ]),
+    Territory.countDocuments({
+      ownerId: { $ne: null },
+      $or: [
+        { 'geometry.type': { $ne: 'MultiPolygon' } },
+        { areaKm2: { $exists: false } },
+        { areaKm2: null },
+        { cellId: { $not: /^user_/ } },
+      ],
+    }),
+  ]);
+
+  const duplicateOwnersCount = Number(duplicateOwnersAgg?.[0]?.total || 0);
+
+  if (!isLegacyTerritoryConsolidationAuthorized()) {
+    hasLoggedDeferredConsolidationWarning = true;
+    console.warn(
+      `[TerritoryStartupCheck] Detected legacy/non-canonical territory data (duplicateOwners=${duplicateOwnersCount}, nonCanonicalDocs=${nonCanonicalDocsCount}, pendingActivitySync=${needsActivitySync}). Automatic startup merge/deletion is disabled; run an approved migration after backup or explicitly set ALLOW_STARTUP_TERRITORY_CONSOLIDATION=true.`
+    );
+    return {
+      status: 'migration_required',
+      ranConsolidation: false,
+      needsConsolidation: true,
+      needsActivitySync,
+      duplicateOwnersCount,
+      nonCanonicalDocsCount,
+    };
+  }
+
+  hasLoggedDeferredConsolidationWarning = false;
+  await withTerritoryLock(async () => {
+    await consolidateLegacyTerritories();
+  });
+
+  return {
+    status: 'consolidated',
+    ranConsolidation: true,
+    needsConsolidation: true,
+    needsActivitySync,
+    duplicateOwnersCount,
+    nonCanonicalDocsCount,
+  };
+}
+
+/**
+ * Evaluates pending genuine completed activities belonging to verified RunWars users
+ * into unified per-user logical territories without running legacy document consolidation.
+ * Caller must hold `withTerritoryLock`.
+ */
+async function syncPendingQualifyingActivities(): Promise<void> {
+  const users = await User.find({ isVerified: { $ne: false } })
+    .select('_id fullName name username email')
+    .lean();
+  if (users.length === 0) return;
+
+  const userMap = new Map(users.map((u: any) => [String(u._id), u]));
+  const userIds = users.map((u: any) => u._id);
+
+  const pendingActivities = await Activity.find({
+    userId: { $in: userIds },
+    territoryEvaluated: { $ne: true },
+    completedAt: { $ne: null },
+    distanceKm: { $gte: MIN_TERRITORY_RUN_DISTANCE_KM },
+  })
+    .sort({ completedAt: 1 })
+    .lean();
+
+  for (const act of pendingActivities) {
+    const owner = userMap.get(String(act.userId));
+    if (!owner) continue;
+    const validation = validateRunForTerritory({
+      distanceKm: act.distanceKm,
+      durationSeconds: act.durationSeconds,
+      routeCoordinates: act.routeCoordinates,
+    });
+    if (!validation.isValid) {
+      recordSkippedInvalidActivity(act);
+      continue;
+    }
+    await evaluateActivityToUnifiedTerritory(act, owner);
+  }
+}
+
+/**
+ * Routine territory synchronization invoked by read endpoints:
+ * - Runs only lightweight indexed metadata checks without acquiring the write lock when idle.
+ * - Never executes legacy document consolidation unless `ALLOW_STARTUP_TERRITORY_CONSOLIDATION=true`
+ *   is explicitly set after backup and migration approval.
+ * - Continues evaluating pending legitimate completed activities under `withTerritoryLock` with
+ *   single-flight coalescing so concurrent reads share one execution.
  */
 async function syncQualifyingActivitiesToTerritories(): Promise<void> {
-  return withTerritoryLock(async () => {
+  if (inFlightTerritorySync) {
+    return inFlightTerritorySync;
+  }
+
+  const { needsConsolidation, needsActivitySync } = await hasPendingTerritorySyncWork();
+  const shouldConsolidate = needsConsolidation && isLegacyTerritoryConsolidationAuthorized();
+
+  if (!needsConsolidation) {
+    hasLoggedDeferredConsolidationWarning = false;
+  } else if (!shouldConsolidate) {
+    logDeferredConsolidationWarning('sync', `pendingActivitySync=${needsActivitySync}`);
+  }
+
+  if (!shouldConsolidate && !needsActivitySync) {
+    return;
+  }
+
+  if (inFlightTerritorySync) {
+    return inFlightTerritorySync;
+  }
+
+  const syncPromise = withTerritoryLock(async () => {
     try {
-      await consolidateLegacyTerritories();
-
-      const users = await User.find({ isVerified: { $ne: false } })
-        .select('_id fullName name username email')
-        .lean();
-      if (users.length === 0) return;
-
-      const userMap = new Map(users.map((u: any) => [String(u._id), u]));
-      const userIds = users.map((u: any) => u._id);
-
-      const pendingActivities = await Activity.find({
-        userId: { $in: userIds },
-        territoryEvaluated: { $ne: true },
-        completedAt: { $ne: null },
-        distanceKm: { $gte: MIN_TERRITORY_RUN_DISTANCE_KM },
-      })
-        .sort({ completedAt: 1 })
-        .lean();
-
-      for (const act of pendingActivities) {
-        const owner = userMap.get(String(act.userId));
-        if (!owner) continue;
-        const validation = validateRunForTerritory({
-          distanceKm: act.distanceKm,
-          durationSeconds: act.durationSeconds,
-          routeCoordinates: act.routeCoordinates,
-        });
-        if (!validation.isValid) continue;
-        await evaluateActivityToUnifiedTerritory(act, owner);
+      if (shouldConsolidate) {
+        hasLoggedDeferredConsolidationWarning = false;
+        await consolidateLegacyTerritories();
       }
+
+      if (!needsActivitySync) {
+        return;
+      }
+
+      await syncPendingQualifyingActivities();
     } catch (syncErr) {
       console.warn('[syncQualifyingActivitiesToTerritories Error]', syncErr);
     }
   });
+
+  const trackedPromise = syncPromise.finally(() => {
+    if (inFlightTerritorySync === trackedPromise) {
+      inFlightTerritorySync = null;
+    }
+  });
+  inFlightTerritorySync = trackedPromise;
+
+  return inFlightTerritorySync;
 }
 
 /**
@@ -637,19 +1003,22 @@ territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
 
     const verifiedTerritories = filteredTerritories.filter((t: any) => {
       if (!t.ownerId || !userMap.has(t.ownerId.toString())) return false;
-      const mp = extractMultiPolygonFromRecord(t);
-      const area =
-        mp.length > 0
+      const isCanonical = hasCanonicalMultiPolygonMetrics(t);
+      const mp = isCanonical ? null : extractMultiPolygonFromRecord(t);
+      const area = isCanonical
+        ? Number(t.areaKm2)
+        : mp && mp.length > 0
           ? calculateMultiPolygonAreaKm2(mp)
           : typeof t.areaKm2 === 'number' && Number.isFinite(t.areaKm2)
             ? t.areaKm2
             : 0;
-      const hasGeom = mp.length > 0 || (Array.isArray(t.boundary) && t.boundary.length >= 3);
+      const hasGeom = isCanonical || (mp !== null && mp.length > 0) || (Array.isArray(t.boundary) && t.boundary.length >= 3);
       return hasGeom && normalizeComparableAreaKm2(area) >= MIN_TERRITORY_AREA_KM2;
     });
 
     const verifiedOwnerIds = verifiedTerritories.map((t: any) => t.ownerId);
-    const [activityTotals, allTerritoriesForRank] = await Promise.all([
+    const shouldQueryAllForRank = hasBounds || territories.length >= maxRecords;
+    const [activityTotals, rankTerritoryDocs] = await Promise.all([
       verifiedOwnerIds.length > 0
         ? Activity.aggregate([
             {
@@ -668,10 +1037,17 @@ territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
             },
           ])
         : Promise.resolve([]),
-      Territory.find({ ownerId: { $ne: null } })
-        .select('ownerId boundary geometry areaKm2 polygonsCount score')
-        .lean(),
+      // Reuse the already-fetched unfiltered territories list instead of scanning MongoDB twice.
+      shouldQueryAllForRank
+        ? Territory.find({ ownerId: { $ne: null } })
+            .select('_id ownerId areaKm2 polygonsCount score geometry.type')
+            .lean()
+        : Promise.resolve(territories),
     ]);
+
+    const rankStatsById = shouldQueryAllForRank
+      ? await loadTerritoryAreaStats(rankTerritoryDocs)
+      : null;
 
     const distanceMap = new Map(
       activityTotals.map((a: any) => [
@@ -687,17 +1063,24 @@ territoryRouter.get('/', async (req: Request, res: Response): Promise<any> => {
       string,
       { userId: string; areaKm2: number; dominanceScore: number; territoriesCount: number }
     >();
-    for (const row of allTerritoriesForRank) {
+    for (const row of rankTerritoryDocs) {
       if (!row?.ownerId) continue;
       const uid = String(row.ownerId);
       if (!userMap.has(uid)) continue;
-      const mp = extractMultiPolygonFromRecord(row);
-      const area =
-        mp.length > 0
-          ? calculateMultiPolygonAreaKm2(mp)
-          : typeof row.areaKm2 === 'number' && Number.isFinite(row.areaKm2)
-            ? row.areaKm2
-            : 0;
+      let area = 0;
+      if (rankStatsById) {
+        area = rankStatsById.get(String(row._id))?.areaKm2 ?? 0;
+      } else if (hasCanonicalMultiPolygonMetrics(row)) {
+        area = Number(row.areaKm2);
+      } else {
+        const mp = extractMultiPolygonFromRecord(row);
+        area =
+          mp.length > 0
+            ? calculateMultiPolygonAreaKm2(mp)
+            : typeof row.areaKm2 === 'number' && Number.isFinite(row.areaKm2)
+              ? row.areaKm2
+              : 0;
+      }
       const cur = rankInputByOwner.get(uid) || {
         userId: uid,
         areaKm2: 0,
@@ -890,9 +1273,11 @@ territoryRouter.get('/leaderboard', async (req: Request, res: Response): Promise
         .select('_id fullName name username avatarUrl gender privacySettings')
         .lean(),
       Territory.find({ ownerId: { $ne: null } })
-        .select('ownerId boundary geometry areaKm2 polygonsCount score defenseCount')
+        .select('_id ownerId areaKm2 polygonsCount score defenseCount geometry.type')
         .lean(),
     ]);
+
+    const areaStatsById = await loadTerritoryAreaStats(territories, { includeZonesCount: true });
 
     const byOwner = new Map<
       string,
@@ -909,13 +1294,8 @@ territoryRouter.get('/leaderboard', async (req: Request, res: Response): Promise
     for (const t of territories) {
       if (!t.ownerId) continue;
       const uid = String(t.ownerId);
-      const mp = extractMultiPolygonFromRecord(t);
-      const docArea =
-        mp.length > 0
-          ? calculateMultiPolygonAreaKm2(mp)
-          : typeof t.areaKm2 === 'number' && Number.isFinite(t.areaKm2)
-            ? t.areaKm2
-            : 0;
+      const stats = areaStatsById.get(String(t._id));
+      const docArea = stats ? stats.areaKm2 : 0;
 
       if (!Number.isFinite(docArea) || docArea <= 0) {
         continue;
@@ -930,7 +1310,7 @@ territoryRouter.get('/leaderboard', async (req: Request, res: Response): Promise
         areaKm2: 0,
       };
       cur.territoriesCount += 1;
-      cur.zonesCount += mp.length > 0 ? mp.length : Number(t.polygonsCount || 1);
+      cur.zonesCount += stats ? stats.zonesCount : Number(t.polygonsCount || 1);
       cur.dominanceScore += Number(t.score || 0);
       cur.totalDefenses += Number(t.defenseCount || 0);
       cur.areaKm2 += docArea;
@@ -1058,10 +1438,13 @@ territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, r
         : Promise.resolve([]),
       userIds.length > 0
         ? Territory.find({ ownerId: { $in: userIds } })
-            .select('_id ownerId boundary geometry areaKm2 polygonsCount score capturedAt updatedAt')
+            .select('_id ownerId areaKm2 polygonsCount score capturedAt updatedAt geometry.type')
             .lean()
         : Promise.resolve([]),
     ]);
+
+    const territoryAreaById =
+      rawTerritories.length > 0 ? await loadTerritoryAreaStats(rawTerritories) : new Map();
 
     const activityByUser = new Map<string, { totalDistanceKm: number; runsCount: number; lastRunAt: Date | null }>();
     activityAgg.forEach((row: any) => {
@@ -1080,13 +1463,8 @@ territoryRouter.get('/players', requireAuth, async (req: AuthenticatedRequest, r
     rawTerritories.forEach((t: any) => {
       if (!t?.ownerId) return;
       const uid = String(t.ownerId);
-      const mp = extractMultiPolygonFromRecord(t);
-      const docArea =
-        mp.length > 0
-          ? calculateMultiPolygonAreaKm2(mp)
-          : typeof t.areaKm2 === 'number' && Number.isFinite(t.areaKm2) && t.areaKm2 > 0
-            ? t.areaKm2
-            : null;
+      const areaVal = territoryAreaById.get(String(t._id))?.areaKm2 ?? 0;
+      const docArea = Number.isFinite(areaVal) && areaVal > 0 ? areaVal : null;
 
       const cur = territoriesByUser.get(uid) || { count: 0, score: 0, areaKm2: 0, hasValidArea: false };
       cur.count += 1;

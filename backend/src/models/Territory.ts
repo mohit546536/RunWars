@@ -102,5 +102,7 @@ const TerritorySchema = new Schema<ITerritory>(
 
 // Compound geospatial index on center coordinates for bounding box and radius queries
 TerritorySchema.index({ 'center.latitude': 1, 'center.longitude': 1 });
+// Compound sort index matching GET /api/territories default ordering
+TerritorySchema.index({ areaKm2: -1, score: -1, updatedAt: -1 });
 
 export const Territory = mongoose.model<ITerritory>('Territory', TerritorySchema);

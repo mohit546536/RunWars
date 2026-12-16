@@ -110,4 +110,7 @@ const UserSchema = new Schema<IUser>(
   }
 );
 
+// Supports verified-user eligibility queries on leaderboards and territory sync
+UserSchema.index({ isVerified: 1 });
+
 export const User = mongoose.model<IUser>('User', UserSchema);

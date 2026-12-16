@@ -27,13 +27,18 @@ activitiesRouter.get('/', async (req: AuthenticatedRequest, res: Response): Prom
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 50));
     const skip = (page - 1) * limit;
+    const includeRoute = String(req.query.includeRoute ?? 'true').toLowerCase() !== 'false';
+
+    const listQuery = Activity.find({ userId: req.userId })
+      .sort({ completedAt: -1 })
+      .skip(skip)
+      .limit(limit);
+    if (!includeRoute) {
+      listQuery.select('-routeCoordinates');
+    }
 
     const [activities, total] = await Promise.all([
-      Activity.find({ userId: req.userId })
-        .sort({ completedAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
+      listQuery.lean(),
       Activity.countDocuments({ userId: req.userId }),
     ]);
 
@@ -68,8 +73,17 @@ activitiesRouter.get('/summary', async (req: AuthenticatedRequest, res: Response
     const startOfWeek = new Date(now.getFullYear(), now.getMonth(), diffToMonday);
     startOfWeek.setHours(0, 0, 0, 0);
 
-    // Fetch all user activities
-    const allRuns = await Activity.find({ userId: req.userId }).sort({ completedAt: -1 });
+    // Project only summary fields so large GPS routeCoordinates arrays are never loaded for aggregation.
+    // Fetch the single newest activity separately in parallel so recentRun preserves full route data.
+    const [allRuns, recentRun] = await Promise.all([
+      Activity.find({ userId: req.userId })
+        .select('distanceKm durationSeconds calories completedAt')
+        .sort({ completedAt: -1 })
+        .lean(),
+      Activity.findOne({ userId: req.userId })
+        .sort({ completedAt: -1 })
+        .lean(),
+    ]);
 
     let todayDistance = 0;
     let todayCalories = 0;
@@ -156,7 +170,7 @@ activitiesRouter.get('/summary', async (req: AuthenticatedRequest, res: Response
           totalCalories: Math.round(totalCalories),
           avgPace,
         },
-        recentRun: allRuns[0] || null,
+        recentRun: recentRun || null,
       },
     });
   } catch (error: any) {

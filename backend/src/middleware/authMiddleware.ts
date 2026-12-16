@@ -25,7 +25,7 @@ export async function requireAuth(
   try {
     const jwtSecret = getJwtSecret();
     const decoded: any = jwt.verify(token, jwtSecret);
-    const user = await User.findById(decoded.id).select('-passwordHash');
+    const user = await User.findById(decoded.id).select('-passwordHash').lean();
 
     if (!user) {
       return res.status(401).json({
@@ -34,8 +34,8 @@ export async function requireAuth(
       });
     }
 
-    req.user = user;
-    req.userId = user._id.toString();
+    req.user = user as unknown as IUser;
+    req.userId = String(user._id);
     next();
   } catch (err: any) {
     return res.status(401).json({

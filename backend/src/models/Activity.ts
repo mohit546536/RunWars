@@ -76,4 +76,8 @@ const ActivitySchema = new Schema<IActivity>(
   }
 );
 
+// Compound indexes for user activity feeds/summaries and pending territory sync checks
+ActivitySchema.index({ userId: 1, completedAt: -1 });
+ActivitySchema.index({ territoryEvaluated: 1, completedAt: 1, distanceKm: 1 });
+
 export const Activity = mongoose.model<IActivity>('Activity', ActivitySchema);
