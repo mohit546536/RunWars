@@ -12,6 +12,7 @@ import {
 import { authRouter } from './routes/auth';
 import { healthRouter } from './routes/health';
 import { activitiesRouter } from './routes/activities';
+import { dailyLeaderboardRouter } from './routes/dailyLeaderboard';
 import { leaderboardRouter } from './routes/leaderboard';
 import {
   territoryRouter,
@@ -82,6 +83,7 @@ app.get('/', (_req, res) => {
 app.use('/api/health', healthRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/activities', activitiesRouter);
+app.use('/api/leaderboard/today', dailyLeaderboardRouter);
 app.use('/api/leaderboard', leaderboardRouter);
 app.use('/api/territories', territoryRouter);
 app.use('/api/runners', runnersRouter);
