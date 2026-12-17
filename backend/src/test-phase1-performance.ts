@@ -567,6 +567,113 @@ async function runTests() {
       }
     });
 
+    await check('7. Partial unique index cellId_1 enforces unique strings while allowing missing cellId docs', async () => {
+      const schemaCellIndexes = Territory.schema
+        .indexes()
+        .filter(([fields]) => Object.prototype.hasOwnProperty.call(fields, 'cellId'));
+      assert.strictEqual(
+        schemaCellIndexes.length,
+        1,
+        `Schema must declare exactly one index on cellId, got ${schemaCellIndexes.length}`
+      );
+      const [schemaFields, schemaOpts] = schemaCellIndexes[0];
+      assert.deepStrictEqual(schemaFields, { cellId: 1 });
+      assert.strictEqual(schemaOpts.name, 'cellId_1');
+      assert.strictEqual(schemaOpts.unique, true);
+      assert.deepStrictEqual(schemaOpts.partialFilterExpression, { cellId: { $type: 'string' } });
+
+      const terrIdx = await Territory.collection.indexes();
+      const liveCellIndexes = terrIdx.filter((i) => Object.prototype.hasOwnProperty.call(i.key, 'cellId'));
+      assert.strictEqual(
+        liveCellIndexes.length,
+        1,
+        `Collection must have exactly one index on cellId, got ${liveCellIndexes.length}`
+      );
+      assert.strictEqual(liveCellIndexes[0].name, 'cellId_1');
+      assert.deepStrictEqual(liveCellIndexes[0].key, { cellId: 1 });
+      assert.strictEqual(liveCellIndexes[0].unique, true);
+      assert.deepStrictEqual(liveCellIndexes[0].partialFilterExpression, { cellId: { $type: 'string' } });
+
+      await Territory.deleteMany({});
+      await Activity.deleteMany({});
+      await User.deleteMany({});
+
+      // Multiple old-schema ownerless docs missing cellId must NOT conflict
+      const ownerlessA = await Territory.collection.insertOne({
+        name: 'Old Zone A',
+        currentPeriodKey: '2026-10-26',
+        status: 'unclaimed',
+        center: { latitude: 18.52, longitude: 73.85 },
+        boundary: {},
+      });
+      const ownerlessB = await Territory.collection.insertOne({
+        name: 'Old Zone B',
+        currentPeriodKey: '2026-10-26',
+        status: 'unclaimed',
+        center: { latitude: 18.53, longitude: 73.86 },
+        boundary: {},
+      });
+      assert(ownerlessA.insertedId && ownerlessB.insertedId);
+      assert.strictEqual(await Territory.collection.countDocuments({ cellId: { $exists: false } }), 2);
+
+      // Canonical territory with string cellId succeeds; duplicate string cellId is rejected (11000)
+      const pw = await bcrypt.hash('Password@123', 6);
+      const u = await User.create({
+        fullName: 'Unique Cell Runner',
+        username: 'unique_cell_runner',
+        email: 'unique_cell@example.com',
+        passwordHash: pw,
+        isVerified: true,
+      });
+      const canonicalCellId = `user_${u._id}`;
+      const mp = multiPolygonFromLatLngBoundary(makeBoxRing(23.4, 77.6, 0.002));
+      const metrics = buildTerritoryMetrics(mp)!;
+      await Territory.create({
+        cellId: canonicalCellId,
+        ownerId: u._id,
+        ownerName: u.fullName,
+        ownerUsername: u.username,
+        center: metrics.center,
+        boundary: metrics.boundary,
+        geometry: metrics.geometry,
+        areaKm2: metrics.areaKm2,
+        polygonsCount: 1,
+        score: 100,
+        defenseCount: 1,
+        capturedAt: new Date(),
+        lastActivityId: new mongoose.Types.ObjectId(),
+      });
+
+      let dupErr: any = null;
+      try {
+        await Territory.create({
+          cellId: canonicalCellId,
+          ownerId: new mongoose.Types.ObjectId(),
+          ownerName: 'Duplicate Attempt',
+          ownerUsername: 'dup_attempt',
+          center: metrics.center,
+          boundary: metrics.boundary,
+          geometry: metrics.geometry,
+          areaKm2: metrics.areaKm2,
+          polygonsCount: 1,
+          score: 100,
+          defenseCount: 1,
+          capturedAt: new Date(),
+          lastActivityId: new mongoose.Types.ObjectId(),
+        });
+      } catch (err) {
+        dupErr = err;
+      }
+      assert(dupErr && dupErr.code === 11000, `Expected MongoDB duplicate key error 11000, got ${dupErr}`);
+
+      // Existing canonical territory read behavior remains unchanged and ignores ownerless missing-cellId docs
+      const worldRes = await apiReq(baseUrl, 'GET', '/api/territories');
+      assert.strictEqual(worldRes.status, 200);
+      assert.strictEqual(worldRes.data.data.length, 1);
+      assert.strictEqual(worldRes.data.data[0].cellId, canonicalCellId);
+      assert.strictEqual(worldRes.data.data[0].areaKm2, metrics.areaKm2);
+    });
+
     console.log(`\nALL PHASE 1 PERFORMANCE & CONCURRENCY TESTS PASSED (${passed}/${passed})!`);
   } finally {
     if (server) {

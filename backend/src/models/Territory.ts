@@ -26,8 +26,6 @@ const TerritorySchema = new Schema<ITerritory>(
     cellId: {
       type: String,
       required: true,
-      unique: true,
-      index: true,
     },
     ownerId: {
       type: Schema.Types.ObjectId,
@@ -100,6 +98,15 @@ const TerritorySchema = new Schema<ITerritory>(
   }
 );
 
+// Partial unique index enforces unique canonical string cellIds while allowing old-schema docs missing cellId
+TerritorySchema.index(
+  { cellId: 1 },
+  {
+    name: 'cellId_1',
+    unique: true,
+    partialFilterExpression: { cellId: { $type: 'string' } },
+  }
+);
 // Compound geospatial index on center coordinates for bounding box and radius queries
 TerritorySchema.index({ 'center.latitude': 1, 'center.longitude': 1 });
 // Compound sort index matching GET /api/territories default ordering
