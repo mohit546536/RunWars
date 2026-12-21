@@ -25,6 +25,208 @@ export interface GpsValidationResult {
   reason?: string;
 }
 
+export type GpsTrackingStatus = 'standby' | 'searching' | 'locked' | 'paused' | 'error';
+
+export type GpsPermissionAccuracyLevel = 'unknown' | 'fine' | 'coarse' | 'none';
+
+export interface GpsDiagnostics {
+  receivedPoints: number;
+  acceptedPoints: number;
+  rejectedPoints: number;
+  stationarySkips: number;
+  currentAccuracyMeters: number | null;
+  lastSegmentMeters: number;
+  lastRejectedReason: string | null;
+  totalDistanceKm: number;
+  gpsStatus: GpsTrackingStatus;
+}
+
+export interface GpsTrackingState {
+  lastAcceptedPoint: GpsCoordinate | null;
+  totalDistanceKm: number;
+  diagnostics: GpsDiagnostics;
+}
+
+export interface GpsUpdateOutcome {
+  nextState: GpsTrackingState;
+  accepted: boolean;
+  isStationary: boolean;
+  addToRoute: boolean;
+  addedDistanceKm: number;
+  nextStatus: GpsTrackingStatus;
+  errorMessage: string | null;
+  reason: string | null;
+}
+
+export interface PermissionPrecisionInput {
+  status: string;
+  android?: { accuracy?: 'fine' | 'coarse' | 'none' };
+  ios?: { accuracy?: 'full' | 'reduced' };
+}
+
+export function createInitialGpsDiagnostics(
+  gpsStatus: GpsTrackingStatus = 'standby'
+): GpsDiagnostics {
+  return {
+    receivedPoints: 0,
+    acceptedPoints: 0,
+    rejectedPoints: 0,
+    stationarySkips: 0,
+    currentAccuracyMeters: null,
+    lastSegmentMeters: 0,
+    lastRejectedReason: null,
+    totalDistanceKm: 0,
+    gpsStatus,
+  };
+}
+
+export function createInitialGpsTrackingState(
+  gpsStatus: GpsTrackingStatus = 'standby'
+): GpsTrackingState {
+  return {
+    lastAcceptedPoint: null,
+    totalDistanceKm: 0,
+    diagnostics: createInitialGpsDiagnostics(gpsStatus),
+  };
+}
+
+/**
+ * Checks whether foreground location permission includes precise GPS access.
+ * Android 12+ returns top-level status "granted" even for Approximate location,
+ * exposing "coarse" vs "fine" under permission.android.accuracy.
+ */
+export function evaluatePermissionPrecision(permission: PermissionPrecisionInput): {
+  granted: boolean;
+  precise: boolean;
+  accuracyLevel: Exclude<GpsPermissionAccuracyLevel, 'unknown'>;
+} {
+  if (permission.status !== 'granted') {
+    return { granted: false, precise: false, accuracyLevel: 'none' };
+  }
+  if (permission.android && permission.android.accuracy) {
+    if (permission.android.accuracy === 'fine') {
+      return { granted: true, precise: true, accuracyLevel: 'fine' };
+    }
+    return {
+      granted: true,
+      precise: false,
+      accuracyLevel: permission.android.accuracy,
+    };
+  }
+  if (permission.ios && permission.ios.accuracy === 'reduced') {
+    return { granted: true, precise: false, accuracyLevel: 'coarse' };
+  }
+  return { granted: true, precise: true, accuracyLevel: 'fine' };
+}
+
+/**
+ * Pure state-transition processor for incoming live GPS updates.
+ * Preserves the last accepted anchor on stationary/rejected fixes so small
+ * consecutive walking movements accumulate cleanly without counting jitter.
+ */
+export function processGpsUpdate(
+  newPoint: GpsCoordinate,
+  state: GpsTrackingState
+): GpsUpdateOutcome {
+  const result = validateGpsPoint(newPoint, state.lastAcceptedPoint);
+  const currentAccuracyMeters =
+    typeof newPoint.accuracy === 'number' && Number.isFinite(newPoint.accuracy)
+      ? newPoint.accuracy
+      : null;
+  const receivedPoints = state.diagnostics.receivedPoints + 1;
+
+  // Invalid fix (poor accuracy or speed spike) — never advance anchor or append route point
+  if (!result.isValid) {
+    const isPoorAccuracy =
+      currentAccuracyMeters !== null &&
+      currentAccuracyMeters > GPS_CONFIG.MAX_ACCURACY_METERS;
+    const nextStatus: GpsTrackingStatus = isPoorAccuracy ? 'searching' : 'locked';
+    const reason = result.reason || 'GPS point rejected.';
+    const errorMessage = isPoorAccuracy
+      ? `Poor GPS accuracy (±${currentAccuracyMeters.toFixed(1)}m > ${GPS_CONFIG.MAX_ACCURACY_METERS}m). Move to open sky.`
+      : reason;
+
+    return {
+      nextState: {
+        lastAcceptedPoint: state.lastAcceptedPoint,
+        totalDistanceKm: state.totalDistanceKm,
+        diagnostics: {
+          ...state.diagnostics,
+          receivedPoints,
+          rejectedPoints: state.diagnostics.rejectedPoints + 1,
+          currentAccuracyMeters,
+          lastRejectedReason: reason,
+          totalDistanceKm: state.totalDistanceKm,
+          gpsStatus: nextStatus,
+        },
+      },
+      accepted: false,
+      isStationary: false,
+      addToRoute: false,
+      addedDistanceKm: 0,
+      nextStatus,
+      errorMessage,
+      reason,
+    };
+  }
+
+  // Stationary jitter (< MIN_MOVEMENT_METERS) — keep anchor intact and skip duplicate point
+  if (result.isStationary) {
+    const reason = result.reason || `Movement below ${GPS_CONFIG.MIN_MOVEMENT_METERS}m threshold`;
+    return {
+      nextState: {
+        lastAcceptedPoint: state.lastAcceptedPoint,
+        totalDistanceKm: state.totalDistanceKm,
+        diagnostics: {
+          ...state.diagnostics,
+          receivedPoints,
+          stationarySkips: state.diagnostics.stationarySkips + 1,
+          currentAccuracyMeters,
+          lastRejectedReason: reason,
+          totalDistanceKm: state.totalDistanceKm,
+          gpsStatus: 'locked',
+        },
+      },
+      accepted: false,
+      isStationary: true,
+      addToRoute: false,
+      addedDistanceKm: 0,
+      nextStatus: 'locked',
+      errorMessage: null,
+      reason,
+    };
+  }
+
+  // Initial anchor point or accepted movement >= MIN_MOVEMENT_METERS
+  const addedDistanceKm = result.distanceKm > 0 ? result.distanceKm : 0;
+  const totalDistanceKm = state.totalDistanceKm + addedDistanceKm;
+  const lastSegmentMeters = addedDistanceKm * 1000;
+
+  return {
+    nextState: {
+      lastAcceptedPoint: newPoint,
+      totalDistanceKm,
+      diagnostics: {
+        ...state.diagnostics,
+        receivedPoints,
+        acceptedPoints: state.diagnostics.acceptedPoints + 1,
+        currentAccuracyMeters,
+        lastSegmentMeters,
+        lastRejectedReason: null,
+        totalDistanceKm,
+        gpsStatus: 'locked',
+      },
+    },
+    accepted: true,
+    isStationary: false,
+    addToRoute: true,
+    addedDistanceKm,
+    nextStatus: 'locked',
+    errorMessage: null,
+    reason: null,
+  };
+}
+
 // GPS Quality Filtering Thresholds
 export const GPS_CONFIG = {
   // Reject GPS fixes with accuracy worse than 25 meters

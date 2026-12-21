@@ -455,7 +455,7 @@ export const AdminDashboardScreen: React.FC<Props> = ({ navigation }) => {
               <Ionicons
                 name={tab.icon}
                 size={15}
-                color={active ? '#070B1B' : colors.textSecondary}
+                color={active ? '#050708' : colors.textSecondary}
               />
               <Text style={[styles.tabBtnText, active && styles.tabBtnTextActive]}>
                 {tab.label}
@@ -511,7 +511,7 @@ export const AdminDashboardScreen: React.FC<Props> = ({ navigation }) => {
                   setActiveTab('create');
                 }}
               >
-                <Ionicons name="add-circle" size={18} color="#070B1B" />
+                <Ionicons name="add-circle" size={18} color="#050708" />
                 <Text style={styles.quickCreateText}>Create New Event / Challenge</Text>
               </TouchableOpacity>
             </View>
@@ -764,7 +764,7 @@ export const AdminDashboardScreen: React.FC<Props> = ({ navigation }) => {
                   disabled={submittingEvent}
                 >
                   {submittingEvent ? (
-                    <ActivityIndicator size="small" color="#070B1B" />
+                    <ActivityIndicator size="small" color="#050708" />
                   ) : (
                     <Text style={styles.submitBtnText}>
                       {editingEventId ? 'Save Changes' : 'Confirm & Create'}
@@ -902,9 +902,9 @@ export const AdminDashboardScreen: React.FC<Props> = ({ navigation }) => {
                   disabled={usersSearching}
                 >
                   {usersSearching ? (
-                    <ActivityIndicator size="small" color="#070B1B" />
+                    <ActivityIndicator size="small" color="#050708" />
                   ) : (
-                    <Ionicons name="search" size={18} color="#070B1B" />
+                    <Ionicons name="search" size={18} color="#050708" />
                   )}
                 </TouchableOpacity>
               </View>
@@ -1122,7 +1122,7 @@ export const AdminDashboardScreen: React.FC<Props> = ({ navigation }) => {
                   disabled={adjustSubmitting}
                 >
                   {adjustSubmitting ? (
-                    <ActivityIndicator size="small" color="#070B1B" />
+                    <ActivityIndicator size="small" color="#050708" />
                   ) : (
                     <Text style={styles.modalConfirmText}>Apply Adjustment</Text>
                   )}
@@ -1223,7 +1223,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   tabBtnTextActive: {
-    color: '#070B1B',
+    color: '#050708',
   },
   center: {
     flex: 1,
@@ -1270,7 +1270,7 @@ const styles = StyleSheet.create({
   quickCreateText: {
     fontSize: 14.5,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
   formCard: {
     padding: 16,
@@ -1341,7 +1341,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   chipTextActive: {
-    color: '#070B1B',
+    color: '#050708',
     fontWeight: '900',
   },
   presetChip: {
@@ -1390,7 +1390,7 @@ const styles = StyleSheet.create({
   submitBtnText: {
     fontSize: 14,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
   filterRow: {
     flexDirection: 'row',
@@ -1474,7 +1474,7 @@ const styles = StyleSheet.create({
   miniBtnDarkText: {
     fontSize: 11.5,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
   searchRow: {
     flexDirection: 'row',
@@ -1624,7 +1624,7 @@ const styles = StyleSheet.create({
   modalConfirmText: {
     fontSize: 13,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
   emptyModalText: {
     color: colors.textSecondary,

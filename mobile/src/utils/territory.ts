@@ -116,66 +116,66 @@ export interface ArenaViewportMetrics {
 const OPPONENT_PLAYER_PALETTES = [
   {
     stroke: '#FFD447', // Gold
-    fill: 'rgba(255, 212, 71, 0.26)',
+    fill: 'rgba(255, 212, 71, 0.24)',
     glow: 'rgba(255, 212, 71, 0.55)',
     badge: '#EAB308',
-    pillBg: 'rgba(16, 22, 45, 0.95)',
+    pillBg: 'rgba(11, 15, 16, 0.95)',
     pillText: '#FFD447',
   },
   {
     stroke: '#FF547E', // Pink / Crimson
-    fill: 'rgba(255, 84, 126, 0.26)',
+    fill: 'rgba(255, 84, 126, 0.24)',
     glow: 'rgba(255, 84, 126, 0.55)',
     badge: '#E11D48',
-    pillBg: 'rgba(16, 22, 45, 0.95)',
+    pillBg: 'rgba(11, 15, 16, 0.95)',
     pillText: '#FF547E',
   },
   {
     stroke: '#398CFF', // Electric Blue
-    fill: 'rgba(57, 140, 255, 0.26)',
+    fill: 'rgba(57, 140, 255, 0.24)',
     glow: 'rgba(57, 140, 255, 0.55)',
     badge: '#2563EB',
-    pillBg: 'rgba(16, 22, 45, 0.95)',
+    pillBg: 'rgba(11, 15, 16, 0.95)',
     pillText: '#60A5FA',
   },
   {
     stroke: '#A76BFF', // Neon Purple
-    fill: 'rgba(167, 107, 255, 0.26)',
+    fill: 'rgba(167, 107, 255, 0.24)',
     glow: 'rgba(167, 107, 255, 0.52)',
     badge: '#7C3AED',
-    pillBg: 'rgba(16, 22, 45, 0.95)',
+    pillBg: 'rgba(11, 15, 16, 0.95)',
     pillText: '#C084FC',
   },
   {
-    stroke: '#34D399', // Emerald Mint
-    fill: 'rgba(52, 211, 153, 0.24)',
-    glow: 'rgba(52, 211, 153, 0.48)',
-    badge: '#059669',
-    pillBg: 'rgba(16, 22, 45, 0.95)',
-    pillText: '#34D399',
+    stroke: '#27E8FF', // Neon Cyan
+    fill: 'rgba(39, 232, 255, 0.22)',
+    glow: 'rgba(39, 232, 255, 0.48)',
+    badge: '#0891B2',
+    pillBg: 'rgba(11, 15, 16, 0.95)',
+    pillText: '#27E8FF',
   },
   {
     stroke: '#FB923C', // Vibrant Amber
-    fill: 'rgba(251, 146, 60, 0.25)',
+    fill: 'rgba(251, 146, 60, 0.24)',
     glow: 'rgba(251, 146, 60, 0.50)',
     badge: '#EA580C',
-    pillBg: 'rgba(16, 22, 45, 0.95)',
+    pillBg: 'rgba(11, 15, 16, 0.95)',
     pillText: '#FB923C',
   },
   {
     stroke: '#F472B6', // Rose Magenta
-    fill: 'rgba(244, 114, 182, 0.25)',
+    fill: 'rgba(244, 114, 182, 0.24)',
     glow: 'rgba(244, 114, 182, 0.48)',
     badge: '#DB2777',
-    pillBg: 'rgba(16, 22, 45, 0.95)',
+    pillBg: 'rgba(11, 15, 16, 0.95)',
     pillText: '#F472B6',
   },
   {
     stroke: '#2DD4BF', // Arctic Teal
-    fill: 'rgba(45, 212, 191, 0.24)',
+    fill: 'rgba(45, 212, 191, 0.22)',
     glow: 'rgba(45, 212, 191, 0.48)',
     badge: '#0D9488',
-    pillBg: 'rgba(16, 22, 45, 0.95)',
+    pillBg: 'rgba(11, 15, 16, 0.95)',
     pillText: '#2DD4BF',
   },
 ];
@@ -266,23 +266,23 @@ export function getTerritoryVisualTheme(
     case 'mine':
       return {
         category,
-        strokeColor: '#27E8FF',
-        fillColor: 'rgba(39, 232, 255, 0.28)',
-        glowColor: 'rgba(39, 232, 255, 0.62)',
-        badgeColor: '#27E8FF',
+        strokeColor: '#5FF218',
+        fillColor: 'rgba(95, 242, 24, 0.26)',
+        glowColor: 'rgba(95, 242, 24, 0.65)',
+        badgeColor: '#5FF218',
         statusLabel: territory.status || 'Your Territory',
-        pillBgColor: '#27E8FF',
-        pillTextColor: '#070B1B',
+        pillBgColor: '#5FF218',
+        pillTextColor: '#050708',
       };
     case 'contested':
       return {
         category,
         strokeColor: '#F97316',
-        fillColor: 'rgba(249, 115, 22, 0.28)',
+        fillColor: 'rgba(249, 115, 22, 0.26)',
         glowColor: 'rgba(249, 115, 22, 0.55)',
         badgeColor: '#EA580C',
         statusLabel: territory.status || 'Under Attack',
-        pillBgColor: 'rgba(16, 22, 45, 0.94)',
+        pillBgColor: 'rgba(11, 15, 16, 0.95)',
         pillTextColor: '#FB923C',
       };
     case 'unclaimed':
@@ -293,7 +293,7 @@ export function getTerritoryVisualTheme(
         glowColor: 'rgba(148, 163, 184, 0.16)',
         badgeColor: '#475569',
         statusLabel: 'Unclaimed',
-        pillBgColor: 'rgba(16, 22, 45, 0.88)',
+        pillBgColor: 'rgba(11, 15, 16, 0.90)',
         pillTextColor: '#CBD5E1',
       };
     case 'opponent': {
@@ -1384,14 +1384,14 @@ export function formatRemainingOwnership(
  * Dark tactical Google Maps styling for PROVIDER_GOOGLE on Android/iOS
  */
 export const DARK_GOOGLE_MAP_STYLE = [
-  { elementType: 'geometry', stylers: [{ color: '#0A1026' }] },
+  { elementType: 'geometry', stylers: [{ color: '#090C0D' }] },
   { elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
-  { elementType: 'labels.text.fill', stylers: [{ color: '#7D8AB0' }] },
-  { elementType: 'labels.text.stroke', stylers: [{ color: '#070B1B' }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: '#788488' }] },
+  { elementType: 'labels.text.stroke', stylers: [{ color: '#050708' }] },
   {
     featureType: 'administrative',
     elementType: 'geometry',
-    stylers: [{ color: '#1D2951' }],
+    stylers: [{ color: '#1F292B' }],
   },
   {
     featureType: 'administrative.land_parcel',
@@ -1400,46 +1400,46 @@ export const DARK_GOOGLE_MAP_STYLE = [
   {
     featureType: 'poi',
     elementType: 'geometry',
-    stylers: [{ color: '#0E1633' }],
+    stylers: [{ color: '#0D1213' }],
   },
   {
     featureType: 'poi.park',
     elementType: 'geometry',
-    stylers: [{ color: '#0E2430' }],
+    stylers: [{ color: '#0D1A12' }],
   },
   {
     featureType: 'road',
     elementType: 'geometry.fill',
-    stylers: [{ color: '#18244B' }],
+    stylers: [{ color: '#161D1F' }],
   },
   {
     featureType: 'road.arterial',
     elementType: 'geometry',
-    stylers: [{ color: '#213163' }],
+    stylers: [{ color: '#1E272A' }],
   },
   {
     featureType: 'road.highway',
     elementType: 'geometry',
-    stylers: [{ color: '#2A3F7A' }],
+    stylers: [{ color: '#273437' }],
   },
   {
     featureType: 'road',
     elementType: 'labels.text.fill',
-    stylers: [{ color: '#AAB4D0' }],
+    stylers: [{ color: '#9CA8AD' }],
   },
   {
     featureType: 'transit',
     elementType: 'geometry',
-    stylers: [{ color: '#141E3F' }],
+    stylers: [{ color: '#12191B' }],
   },
   {
     featureType: 'water',
     elementType: 'geometry',
-    stylers: [{ color: '#050816' }],
+    stylers: [{ color: '#040608' }],
   },
   {
     featureType: 'water',
     elementType: 'labels.text.fill',
-    stylers: [{ color: '#395186' }],
+    stylers: [{ color: '#33484D' }],
   },
 ];

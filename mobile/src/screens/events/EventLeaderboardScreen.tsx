@@ -65,7 +65,7 @@ export const EventLeaderboardScreen: React.FC<Props> = ({ route, navigation }) =
 
     return (
       <GlowingCard
-        glow={item.isCurrentUser ? 'cyan' : 'none'}
+        glow={item.isCurrentUser ? 'green' : 'none'}
         style={[styles.rowCard, item.isCurrentUser && styles.myRowCard]}
       >
         <View style={styles.rankCol}>
@@ -116,7 +116,7 @@ export const EventLeaderboardScreen: React.FC<Props> = ({ route, navigation }) =
 
       {data?.myStanding && (
         <View style={styles.myStandingWrap}>
-          <GlowingCard glow="cyan" style={styles.myStandingCard}>
+          <GlowingCard glow="green" style={styles.myStandingCard}>
             <Text style={styles.myStandingLabel}>
               Your Rank: #{data.myStanding.rank} · {data.myStanding.totalDistanceKm.toFixed(2)} km (
               {data.myStanding.progressPercentage}%)
@@ -127,7 +127,7 @@ export const EventLeaderboardScreen: React.FC<Props> = ({ route, navigation }) =
 
       {loading ? (
         <View style={styles.center}>
-          <ActivityIndicator size="large" color={colors.neonCyan} />
+          <ActivityIndicator size="large" color={colors.neonGreen} />
         </View>
       ) : errorMsg ? (
         <View style={styles.errorWrap}>
@@ -156,7 +156,7 @@ export const EventLeaderboardScreen: React.FC<Props> = ({ route, navigation }) =
             <RefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
-              tintColor={colors.neonCyan}
+              tintColor={colors.neonGreen}
             />
           }
           ListEmptyComponent={
@@ -216,7 +216,7 @@ const styles = StyleSheet.create({
   myStandingLabel: {
     fontSize: 13,
     fontWeight: '800',
-    color: colors.neonCyan,
+    color: colors.neonGreen,
   },
   center: {
     flex: 1,
@@ -235,7 +235,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   myRowCard: {
-    borderColor: colors.neonCyan,
+    borderColor: colors.neonGreen,
   },
   rankCol: {
     width: 36,
@@ -311,6 +311,6 @@ const styles = StyleSheet.create({
   retryBtnText: {
     fontSize: 13.5,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
 });

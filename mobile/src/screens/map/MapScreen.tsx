@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
   Linking,
   Platform,
+  AppState,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -27,9 +28,10 @@ import {
   NearbyRunner,
 } from '../../services/api';
 import {
-  GpsCoordinate,
+  GPS_CONFIG,
   calculatePace,
   estimateCalories,
+  evaluatePermissionPrecision,
   formatDuration,
 } from '../../utils/location';
 import { RunMapView, RunMapViewRef } from '../../components/map/RunMapView';
@@ -56,6 +58,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
     currentLocation,
     gpsStatus,
     gpsError,
+    gpsDiagnostics,
     isSaving,
     startRun,
     pauseRun,
@@ -66,8 +69,9 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
 
   // Location Permission & Territory State
   const [permissionStatus, setPermissionStatus] = useState<
-    'undetermined' | 'granted' | 'denied'
+    'undetermined' | 'granted' | 'approximate' | 'denied'
   >('undetermined');
+  const [showDiagnostics, setShowDiagnostics] = useState(true);
   const [territories, setTerritories] = useState<TerritoryRecord[]>([]);
   const [selectedTerritory, setSelectedTerritory] = useState<TerritoryRecord | null>(null);
   const [nearbyRunners, setNearbyRunners] = useState<NearbyRunner[]>([]);
@@ -100,24 +104,35 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
   }, [user?.privacySettings?.discoveryEnabled]);
 
   /**
-   * Check permission on mount and warm up camera position
+   * Check permission status and Android 12+ Precise vs Approximate accuracy
    */
-  useEffect(() => {
-    (async () => {
-      try {
-        const { status } = await Location.getForegroundPermissionsAsync();
-        if (status === 'granted') {
-          setPermissionStatus('granted');
-        } else if (status === 'denied') {
-          setPermissionStatus('denied');
-        } else {
-          setPermissionStatus('undetermined');
-        }
-      } catch (err) {
-        console.warn('[MapScreen] Permission check error:', err);
+  const refreshPermissionStatus = useCallback(async () => {
+    try {
+      const permission = await Location.getForegroundPermissionsAsync();
+      const precision = evaluatePermissionPrecision(permission);
+      if (precision.granted) {
+        setPermissionStatus(precision.precise ? 'granted' : 'approximate');
+      } else if (permission.status === 'denied') {
+        setPermissionStatus('denied');
+      } else {
+        setPermissionStatus('undetermined');
       }
-    })();
+    } catch (err) {
+      console.warn('[MapScreen] Permission check error:', err);
+    }
   }, []);
+
+  useEffect(() => {
+    refreshPermissionStatus();
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        refreshPermissionStatus();
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [refreshPermissionStatus]);
 
   /**
    * Follow user position if camera follow mode is active
@@ -214,29 +229,48 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
   }, []);
 
   /**
-   * Request foreground location permission
+   * Open system app settings so user can grant Precise Location
+   */
+  const openAppSettings = useCallback(() => {
+    if (Platform.OS === 'ios') {
+      Linking.openURL('app-settings:');
+    } else {
+      Linking.openSettings();
+    }
+  }, []);
+
+  /**
+   * Request foreground location permission and verify Precise Location access
    */
   const handleRequestPermission = async () => {
     try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status === 'granted') {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      const precision = evaluatePermissionPrecision(permission);
+      if (precision.granted && precision.precise) {
         setPermissionStatus('granted');
-      } else {
-        setPermissionStatus('denied');
+      } else if (precision.granted && !precision.precise) {
+        setPermissionStatus('approximate');
         Alert.alert(
-          'Location Permission Required',
-          'RunWars needs location access to map your route and calculate real distance. Please enable GPS in app settings.',
+          'Precise Location Required',
+          'RunWars only has Approximate Location access, which cannot measure walking or running distance accurately. Open Settings → Permissions → Location and turn on "Use precise location".',
           [
             { text: 'Cancel', style: 'cancel' },
             {
               text: 'Open Settings',
-              onPress: () => {
-                if (Platform.OS === 'ios') {
-                  Linking.openURL('app-settings:');
-                } else {
-                  Linking.openSettings();
-                }
-              },
+              onPress: openAppSettings,
+            },
+          ]
+        );
+      } else {
+        setPermissionStatus('denied');
+        Alert.alert(
+          'Location Permission Required',
+          'RunWars needs precise location access to map your route and calculate real distance. Please enable GPS in app settings.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Open Settings',
+              onPress: openAppSettings,
             },
           ]
         );
@@ -252,9 +286,12 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
   const handleStartPress = async () => {
     const success = await startRun();
     if (success) {
+      setPermissionStatus('granted');
       setIsFollowingUser(true);
       isFollowingUserRef.current = true;
       mapRef.current?.recenter();
+    } else {
+      await refreshPermissionStatus();
     }
   };
 
@@ -338,13 +375,24 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
       if (permissionStatus === 'denied') {
         return { label: 'GPS Denied', active: false, color: '#DC2626', dot: '#DC2626' };
       }
+      if (permissionStatus === 'approximate') {
+        return { label: 'Approx. Location', active: false, color: '#F59E0B', dot: '#F59E0B' };
+      }
       return { label: 'GPS Standby', active: false, color: '#64748B', dot: '#94A3B8' };
     }
     if (isPaused) {
       return { label: 'GPS Paused', active: false, color: colors.accentOrange, dot: colors.accentOrange };
     }
     if (gpsStatus === 'searching') {
-      return { label: 'Acquiring GPS...', active: true, color: colors.primary, dot: colors.primary };
+      const poorAccuracy =
+        gpsDiagnostics.currentAccuracyMeters !== null &&
+        gpsDiagnostics.currentAccuracyMeters > GPS_CONFIG.MAX_ACCURACY_METERS;
+      return {
+        label: poorAccuracy ? 'Poor GPS Signal' : 'Acquiring GPS...',
+        active: true,
+        color: poorAccuracy ? '#F59E0B' : colors.primary,
+        dot: poorAccuracy ? '#F59E0B' : colors.primary,
+      };
     }
     if (gpsStatus === 'error') {
       return { label: 'GPS Error', active: false, color: '#DC2626', dot: '#DC2626' };
@@ -353,6 +401,14 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
   };
 
   const statusInfo = getGpsStatusDetails();
+  const displayAccuracyMeters =
+    typeof gpsDiagnostics.currentAccuracyMeters === 'number'
+      ? gpsDiagnostics.currentAccuracyMeters
+      : typeof currentLocation?.accuracy === 'number'
+        ? currentLocation.accuracy
+        : null;
+  const isAccuracyPoor =
+    displayAccuracyMeters !== null && displayAccuracyMeters > GPS_CONFIG.MAX_ACCURACY_METERS;
   const currentUserId = user?.id || user?._id;
 
   return (
@@ -378,10 +434,19 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
           </View>
 
           <View style={styles.accuracyPill}>
-            <Ionicons name="navigate-outline" size={13} color={colors.primary} />
-            <Text style={styles.accuracyText}>
-              {currentLocation?.accuracy
-                ? `±${Math.round(currentLocation.accuracy)}m`
+            <Ionicons
+              name="navigate-outline"
+              size={13}
+              color={isAccuracyPoor ? '#F59E0B' : displayAccuracyMeters !== null ? '#16A34A' : colors.primary}
+            />
+            <Text
+              style={[
+                styles.accuracyText,
+                isAccuracyPoor && styles.accuracyTextPoor,
+              ]}
+            >
+              {displayAccuracyMeters !== null
+                ? `±${Math.round(displayAccuracyMeters)}m`
                 : 'GPS Ready'}
             </Text>
           </View>
@@ -392,7 +457,7 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
           <View style={styles.permissionBanner}>
             <Ionicons name="warning-outline" size={18} color="#DC2626" />
             <Text style={styles.permissionBannerText}>
-              Location permission denied. Real GPS tracking requires location access.
+              Location permission denied. Real GPS tracking requires precise location access.
             </Text>
             <TouchableOpacity
               style={styles.permissionActionBtn}
@@ -402,6 +467,48 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
             </TouchableOpacity>
           </View>
         )}
+
+        {/* Approximate Location Warning Banner (Android 12+ / iOS reduced accuracy) */}
+        {permissionStatus === 'approximate' && (
+          <View style={[styles.permissionBanner, styles.approximateBanner]}>
+            <Ionicons name="locate-outline" size={18} color="#F59E0B" />
+            <Text style={[styles.permissionBannerText, styles.approximateBannerText]}>
+              Approximate location enabled. Enable Precise Location in App Settings to track running distance.
+            </Text>
+            <TouchableOpacity
+              style={[styles.permissionActionBtn, styles.approximateActionBtn]}
+              onPress={handleRequestPermission}
+            >
+              <Text style={[styles.permissionActionText, { color: '#070A0F' }]}>Fix</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Live GPS Error / Rejection Alert Banner */}
+        {gpsError &&
+          !(permissionStatus === 'denied' && !isRunning) &&
+          !(permissionStatus === 'approximate' && !isRunning) && (
+            <View
+              style={[
+                styles.permissionBanner,
+                gpsStatus === 'error' ? styles.gpsErrorBanner : styles.approximateBanner,
+              ]}
+            >
+              <Ionicons
+                name={gpsStatus === 'error' ? 'alert-circle-outline' : 'radio-outline'}
+                size={18}
+                color={gpsStatus === 'error' ? '#FCA5A5' : '#F59E0B'}
+              />
+              <Text
+                style={[
+                  styles.permissionBannerText,
+                  gpsStatus === 'error' ? undefined : styles.approximateBannerText,
+                ]}
+              >
+                {gpsError}
+              </Text>
+            </View>
+          )}
 
         {/* Center Map Viewport */}
         <View style={styles.mapContainer}>
@@ -425,6 +532,72 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
             discoveryEnabled={discoveryEnabled}
             onToggleDiscovery={handleToggleDiscovery}
           />
+
+          {/* Temporary GPS Diagnostics Overlay (No raw coordinates exposed) */}
+          <View style={styles.diagnosticsContainer}>
+            <TouchableOpacity
+              style={styles.diagnosticsToggle}
+              onPress={() => setShowDiagnostics((prev) => !prev)}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="pulse-outline" size={12} color={colors.primary} />
+              <Text style={styles.diagnosticsToggleText}>
+                {showDiagnostics ? 'Hide GPS Debug' : 'GPS Debug'}
+              </Text>
+            </TouchableOpacity>
+
+            {showDiagnostics && (
+              <View style={styles.diagnosticsPanel}>
+                <Text style={styles.diagnosticsLine}>
+                  Status: <Text style={styles.diagnosticsValue}>{gpsStatus.toUpperCase()}</Text>
+                </Text>
+                <Text style={styles.diagnosticsLine}>
+                  Points:{' '}
+                  <Text style={styles.diagnosticsValue}>
+                    {gpsDiagnostics.receivedPoints} recv / {gpsDiagnostics.acceptedPoints} ok /{' '}
+                    {gpsDiagnostics.stationarySkips} skip / {gpsDiagnostics.rejectedPoints} rej
+                  </Text>
+                </Text>
+                <Text style={styles.diagnosticsLine}>
+                  Accuracy:{' '}
+                  <Text
+                    style={[
+                      styles.diagnosticsValue,
+                      isAccuracyPoor && { color: '#FBBF24' },
+                    ]}
+                  >
+                    {gpsDiagnostics.currentAccuracyMeters !== null
+                      ? `±${gpsDiagnostics.currentAccuracyMeters.toFixed(1)} m`
+                      : '--'}
+                  </Text>
+                </Text>
+                <Text style={styles.diagnosticsLine}>
+                  Last step:{' '}
+                  <Text style={styles.diagnosticsValue}>
+                    +{gpsDiagnostics.lastSegmentMeters.toFixed(2)} m
+                  </Text>
+                </Text>
+                <Text style={styles.diagnosticsLine}>
+                  Total:{' '}
+                  <Text style={styles.diagnosticsValue}>
+                    {(gpsDiagnostics.totalDistanceKm * 1000).toFixed(1)} m (
+                    {gpsDiagnostics.totalDistanceKm.toFixed(3)} km)
+                  </Text>
+                </Text>
+                <Text style={styles.diagnosticsLine} numberOfLines={2}>
+                  Rejected:{' '}
+                  <Text
+                    style={[
+                      styles.diagnosticsValue,
+                      gpsDiagnostics.lastRejectedReason && { color: '#FCA5A5' },
+                    ]}
+                  >
+                    {gpsDiagnostics.lastRejectedReason || 'None'}
+                  </Text>
+                </Text>
+              </View>
+            )}
+          </View>
 
           {/* Selected Territory Interactive Floating Card */}
           {selectedTerritory && (
@@ -543,8 +716,18 @@ export const MapScreen: React.FC<MapScreenProps> = ({ navigation }) => {
             {!isRunning ? (
               /* State 1: Initial / Standby -> Single "Start Run" button */
               <Button
-                title={permissionStatus === 'denied' ? 'Grant GPS & Start Run' : 'Start Run'}
-                onPress={permissionStatus === 'denied' ? handleRequestPermission : handleStartPress}
+                title={
+                  permissionStatus === 'denied'
+                    ? 'Grant GPS & Start Run'
+                    : permissionStatus === 'approximate'
+                      ? 'Enable Precise Location'
+                      : 'Start Run'
+                }
+                onPress={
+                  permissionStatus === 'denied' || permissionStatus === 'approximate'
+                    ? handleRequestPermission
+                    : handleStartPress
+                }
                 variant="primary"
                 size="lg"
                 leftIcon={<Ionicons name="play" size={18} color="#070A0F" />}
@@ -785,6 +968,9 @@ const styles = StyleSheet.create({
     marginLeft: 4,
     fontWeight: '600',
   },
+  accuracyTextPoor: {
+    color: '#FBBF24',
+  },
   permissionBanner: {
     backgroundColor: '#450A0A',
     borderColor: '#DC2626',
@@ -795,6 +981,65 @@ const styles = StyleSheet.create({
     padding: 10,
     flexDirection: 'row',
     alignItems: 'center',
+  },
+  approximateBanner: {
+    backgroundColor: '#451A03',
+    borderColor: '#D97706',
+  },
+  approximateBannerText: {
+    color: '#FDE68A',
+  },
+  approximateActionBtn: {
+    backgroundColor: '#F59E0B',
+  },
+  gpsErrorBanner: {
+    backgroundColor: '#450A0A',
+    borderColor: '#EF4444',
+  },
+  diagnosticsContainer: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    maxWidth: 255,
+    zIndex: 14,
+  },
+  diagnosticsToggle: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(9, 13, 20, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 240, 255, 0.35)',
+    borderRadius: 12,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+  },
+  diagnosticsToggleText: {
+    color: '#E2E8F0',
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  diagnosticsPanel: {
+    marginTop: 6,
+    backgroundColor: 'rgba(9, 13, 20, 0.90)',
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 2,
+  },
+  diagnosticsLine: {
+    color: '#94A3B8',
+    fontSize: 10,
+    lineHeight: 14,
+    fontVariant: ['tabular-nums'],
+  },
+  diagnosticsValue: {
+    color: '#F8FAFC',
+    fontWeight: '700',
   },
   permissionBannerText: {
     flex: 1,

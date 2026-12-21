@@ -1,24 +1,23 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
-  KeyboardAvoidingView,
-  Platform,
   TouchableOpacity,
   Image,
   Animated,
+  Easing,
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { CompositeScreenProps } from '@react-navigation/native';
+import { CompositeScreenProps, useFocusEffect } from '@react-navigation/native';
 import { AuthStackParamList, RootStackParamList } from '../../types/navigation';
 import { colors, shadows } from '../../theme/colors';
 import { InputField } from '../../components/InputField';
 import { Button } from '../../components/Button';
+import { KeyboardAwareScrollView } from '../../components/KeyboardAwareScrollView';
 import { useAuth } from '../../context/AuthContext';
 
 type Props = CompositeScreenProps<
@@ -39,24 +38,56 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [verifiedAlert, setVerifiedAlert] = useState(route.params?.verifiedMessage || '');
 
-  // Subtle entrance animations
-  const fadeAnim = useRef(new Animated.Value(0)).current;
-  const slideAnim = useRef(new Animated.Value(18)).current;
+  // Subtle directional slide + fade animations (left-to-right opposite of Signup)
+  const fadeAnim = useRef(new Animated.Value(0.65)).current;
+  const slideAnim = useRef(new Animated.Value(-16)).current;
+  const isFirstFocusRef = useRef(true);
 
   useEffect(() => {
-    Animated.parallel([
+    const anim = Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 450,
+        duration: 280,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(slideAnim, {
         toValue: 0,
-        duration: 450,
+        duration: 280,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
-    ]).start();
-  }, []);
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [fadeAnim, slideAnim]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (isFirstFocusRef.current) {
+        isFirstFocusRef.current = false;
+        return;
+      }
+      fadeAnim.setValue(0.85);
+      slideAnim.setValue(-12);
+      const anim = Animated.parallel([
+        Animated.timing(fadeAnim, {
+          toValue: 1,
+          duration: 260,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(slideAnim, {
+          toValue: 0,
+          duration: 260,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]);
+      anim.start();
+      return () => anim.stop();
+    }, [fadeAnim, slideAnim])
+  );
 
   useEffect(() => {
     if (route.params?.verifiedMessage) {
@@ -106,65 +137,65 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.keyboardContainer}
+      <Image
+        source={require('../../../assets/images/auth-runner-bg.jpg')}
+        style={styles.bgImage}
+        resizeMode="cover"
+      />
+      <KeyboardAwareScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          isDesktop && styles.scrollContentDesktop,
+        ]}
       >
-        <ScrollView
-          contentContainerStyle={[
-            styles.scrollContent,
-            isDesktop && styles.scrollContentDesktop,
-          ]}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-        >
           <Animated.View
             style={[
               styles.mainContainer,
               isDesktop && styles.mainContainerDesktop,
               {
                 opacity: fadeAnim,
-                transform: [{ translateY: slideAnim }],
+                transform: [{ translateX: slideAnim }],
               },
             ]}
           >
-            {/* Athletic Hero Image Banner */}
-            <View style={[styles.heroSection, isDesktop && styles.heroSectionDesktop]}>
+            {/* Brand Logo Header */}
+            <View style={styles.brandHeader}>
               <Image
-                source={require('../../../assets/images/fitness-hero.jpg')}
-                style={styles.heroImage}
-                resizeMode="cover"
+                source={require('../../../assets/images/runwars-neon-runner-logo.jpg')}
+                style={styles.logoImg}
+                resizeMode="contain"
               />
-              <View style={styles.heroOverlay}>
-                <View style={styles.heroBrandRow}>
-                  <View style={styles.heroIconBadge}>
-                    <Ionicons name="flash" size={18} color="#FFFFFF" />
-                  </View>
-                  <Text style={styles.heroBrandTitle}>RUNWARS</Text>
-                </View>
+              <Text style={styles.brandWordmark}>
+                Run<Text style={styles.brandWordmarkAccent}>Wars</Text>
+              </Text>
+            </View>
 
-                <View style={styles.heroTextWrap}>
-                  <Text style={styles.heroTagline}>ELEVATE YOUR STRIDE</Text>
-                  <Text style={styles.heroSubtitle}>
-                    Real GPS tracking, community competition, and athletic fitness performance.
-                  </Text>
-                </View>
+            {/* Heading */}
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardHeading}>Welcome Back!</Text>
+              <Text style={styles.cardSubtitle}>Continue your journey</Text>
+            </View>
+
+            {/* Login / Sign Up Pill Switch */}
+            <View style={styles.modeSwitchTrack}>
+              <View style={[styles.modeSwitchBtn, styles.modeSwitchBtnActive]}>
+                <Text style={[styles.modeSwitchText, styles.modeSwitchTextActive]}>Login</Text>
               </View>
+              <TouchableOpacity
+                style={styles.modeSwitchBtn}
+                onPress={() => navigation.navigate('Signup')}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.modeSwitchText}>Sign Up</Text>
+              </TouchableOpacity>
             </View>
 
             {/* Authentication Form Card */}
-            <View style={[styles.card, isDesktop && styles.cardDesktop]}>
-              <View style={styles.cardHeader}>
-                <Text style={styles.cardHeading}>Welcome Back</Text>
-                <Text style={styles.cardSubtitle}>
-                  Log in to sync your runs and track live fitness performance.
-                </Text>
-              </View>
-
+            <View style={styles.card}>
               {/* Verified Success Alert */}
               {verifiedAlert ? (
                 <View style={styles.verifiedBanner}>
-                  <Ionicons name="checkmark-circle" size={16} color={colors.success} />
+                  <Ionicons name="checkmark-circle" size={16} color={colors.neonGreen} />
                   <Text style={styles.verifiedBannerText}>{verifiedAlert}</Text>
                 </View>
               ) : null}
@@ -220,12 +251,13 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
 
               {/* Primary Login Button */}
               <Button
-                title="Log In"
+                title="Login"
                 onPress={handleLogin}
                 variant="primary"
                 size="lg"
                 loading={isLoading}
                 style={styles.loginBtn}
+                rightIcon={<Ionicons name="arrow-forward" size={18} color={colors.textInverse} />}
               />
 
               {/* Signup Prompt */}
@@ -235,13 +267,12 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
                   onPress={() => navigation.navigate('Signup')}
                   activeOpacity={0.7}
                 >
-                  <Text style={styles.signupLinkText}>Create Account</Text>
+                  <Text style={styles.signupLinkText}>Sign Up</Text>
                 </TouchableOpacity>
               </View>
             </View>
           </Animated.View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 };
@@ -249,7 +280,13 @@ export const LoginScreen: React.FC<Props> = ({ navigation, route }) => {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#070A0F',
+    backgroundColor: colors.background,
+  },
+  bgImage: {
+    ...StyleSheet.absoluteFill,
+    width: '100%',
+    height: '100%',
+    opacity: 0.9,
   },
   keyboardContainer: {
     flex: 1,
@@ -258,125 +295,105 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    paddingVertical: 16,
-    paddingHorizontal: 16,
+    paddingVertical: 24,
+    paddingHorizontal: 20,
   },
   scrollContentDesktop: {
     paddingVertical: 40,
   },
   mainContainer: {
     width: '100%',
-    maxWidth: 440,
-    backgroundColor: '#111622',
-    borderRadius: 20,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: '#1E293B',
-    ...shadows.md,
+    maxWidth: 420,
   },
   mainContainerDesktop: {
-    maxWidth: 860,
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    minHeight: 520,
+    maxWidth: 460,
   },
-  heroSection: {
-    width: '100%',
-    height: 180,
-    position: 'relative',
-    overflow: 'hidden',
-    backgroundColor: '#070A0F',
-  },
-  heroSectionDesktop: {
-    width: '46%',
-    height: 'auto',
-    minHeight: 520,
-  },
-  heroImage: {
-    width: '100%',
-    height: '100%',
-  },
-  heroOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(7, 10, 15, 0.72)',
-    padding: 20,
-    justifyContent: 'space-between',
-  },
-  heroBrandRow: {
-    flexDirection: 'row',
+  brandHeader: {
     alignItems: 'center',
+    marginBottom: 14,
   },
-  heroIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    backgroundColor: '#00FF87',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 8,
+  logoImg: {
+    width: 108,
+    height: 108,
+    marginBottom: -4,
   },
-  heroBrandTitle: {
-    fontSize: 18,
+  brandWordmark: {
+    fontSize: 28,
     fontWeight: '900',
-    color: '#FFFFFF',
-    letterSpacing: 1.5,
-  },
-  heroTextWrap: {
-    marginTop: 'auto',
-  },
-  heroTagline: {
-    fontSize: 18,
-    fontWeight: '800',
+    fontStyle: 'italic',
     color: '#FFFFFF',
     letterSpacing: 0.5,
-    marginBottom: 4,
   },
-  heroSubtitle: {
-    fontSize: 12,
-    color: '#94A3B8',
-    lineHeight: 16,
-  },
-  card: {
-    padding: 24,
-    backgroundColor: '#111622',
-  },
-  cardDesktop: {
-    flex: 1,
-    padding: 36,
-    justifyContent: 'center',
+  brandWordmarkAccent: {
+    color: colors.neonGreen,
   },
   cardHeader: {
-    marginBottom: 20,
+    alignItems: 'center',
+    marginBottom: 18,
   },
   cardHeading: {
-    fontSize: 22,
-    fontWeight: '800',
+    fontSize: 26,
+    fontWeight: '900',
     color: '#FFFFFF',
-    marginBottom: 6,
+    marginBottom: 4,
+    letterSpacing: -0.2,
   },
   cardSubtitle: {
-    fontSize: 13,
-    color: '#94A3B8',
-    lineHeight: 18,
+    fontSize: 13.5,
+    color: colors.textSecondary,
+    textAlign: 'center',
+  },
+  modeSwitchTrack: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(17, 22, 24, 0.92)',
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    padding: 4,
+    marginBottom: 18,
+  },
+  modeSwitchBtn: {
+    flex: 1,
+    paddingVertical: 11,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeSwitchBtnActive: {
+    backgroundColor: colors.neonGreen,
+    ...shadows.greenGlow,
+  },
+  modeSwitchText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  modeSwitchTextActive: {
+    color: colors.textInverse,
+    fontWeight: '900',
+  },
+  card: {
+    backgroundColor: 'rgba(12, 16, 18, 0.9)',
+    borderRadius: 24,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: 'rgba(33, 45, 46, 0.95)',
+    ...shadows.card,
   },
   verifiedBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#0D1A18',
-    borderColor: 'rgba(0, 255, 135, 0.3)',
+    backgroundColor: 'rgba(95, 242, 24, 0.1)',
+    borderColor: 'rgba(95, 242, 24, 0.35)',
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
     marginBottom: 16,
   },
   verifiedBannerText: {
     fontSize: 12,
-    color: '#00FF87',
+    color: colors.neonGreen,
     fontWeight: '600',
     marginLeft: 8,
     flex: 1,
@@ -384,32 +401,33 @@ const styles = StyleSheet.create({
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#2A0D11',
-    borderColor: '#EF4444',
+    backgroundColor: 'rgba(255, 84, 126, 0.12)',
+    borderColor: 'rgba(255, 84, 126, 0.45)',
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
     marginBottom: 16,
   },
   errorBannerText: {
     fontSize: 12,
-    color: '#F87171',
+    color: '#FDA4AF',
     fontWeight: '500',
     marginLeft: 8,
     flex: 1,
   },
   forgotPasswordContainer: {
     alignItems: 'flex-end',
-    marginTop: 4,
+    marginTop: -4,
     marginBottom: 16,
   },
   forgotPasswordText: {
-    fontSize: 12,
-    color: '#00FF87',
-    fontWeight: '600',
+    fontSize: 12.5,
+    color: colors.neonGreen,
+    fontWeight: '700',
   },
   loginBtn: {
+    borderRadius: 999,
     marginTop: 4,
     marginBottom: 16,
   },
@@ -417,15 +435,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    paddingTop: 8,
+    paddingTop: 6,
   },
   signupPromptText: {
     fontSize: 13,
-    color: '#94A3B8',
+    color: colors.textSecondary,
   },
   signupLinkText: {
     fontSize: 13,
-    fontWeight: '700',
-    color: '#00FF87',
+    fontWeight: '800',
+    color: colors.neonGreen,
   },
 });

@@ -3,12 +3,10 @@ import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
-  KeyboardAvoidingView,
-  Platform,
   TouchableOpacity,
   Image,
   Animated,
+  Easing,
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -20,6 +18,7 @@ import { colors, shadows } from '../../theme/colors';
 import { InputField } from '../../components/InputField';
 import { Button } from '../../components/Button';
 import { GenderSelector } from '../../components/GenderSelector';
+import { KeyboardAwareScrollView } from '../../components/KeyboardAwareScrollView';
 import { authApi, UserGender } from '../../services/api';
 import { isValidUserGender } from '../../utils/avatars';
 
@@ -45,24 +44,28 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
   const [apiError, setApiError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
-  // Entrance animations
-  const fadeAnim = useRef(new Animated.Value(0)).current;
-  const slideAnim = useRef(new Animated.Value(18)).current;
+  // Subtle directional slide + fade entrance animations (slides in from right)
+  const fadeAnim = useRef(new Animated.Value(0.65)).current;
+  const slideAnim = useRef(new Animated.Value(16)).current;
 
   useEffect(() => {
-    Animated.parallel([
+    const anim = Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 450,
+        duration: 280,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(slideAnim, {
         toValue: 0,
-        duration: 450,
+        duration: 280,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
-    ]).start();
-  }, []);
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [fadeAnim, slideAnim]);
 
   const validate = (): boolean => {
     const newErrors: { [key: string]: string } = {};
@@ -144,60 +147,62 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.keyboardContainer}
+      <Image
+        source={require('../../../assets/images/auth-runner-bg.jpg')}
+        style={styles.bgImage}
+        resizeMode="cover"
+      />
+      <KeyboardAwareScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          isDesktop && styles.scrollContentDesktop,
+        ]}
       >
-        <ScrollView
-          contentContainerStyle={[
-            styles.scrollContent,
-            isDesktop && styles.scrollContentDesktop,
-          ]}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-        >
           <Animated.View
             style={[
               styles.mainContainer,
               isDesktop && styles.mainContainerDesktop,
               {
                 opacity: fadeAnim,
-                transform: [{ translateY: slideAnim }],
+                transform: [{ translateX: slideAnim }],
               },
             ]}
           >
-            {/* Athletic Hero Image Banner */}
-            <View style={[styles.heroSection, isDesktop && styles.heroSectionDesktop]}>
+            {/* Brand Logo Header */}
+            <View style={styles.brandHeader}>
               <Image
-                source={require('../../../assets/images/fitness-hero.jpg')}
-                style={styles.heroImage}
-                resizeMode="cover"
+                source={require('../../../assets/images/runwars-neon-runner-logo.jpg')}
+                style={styles.logoImg}
+                resizeMode="contain"
               />
-              <View style={styles.heroOverlay}>
-                <View style={styles.heroBrandRow}>
-                  <View style={styles.heroIconBadge}>
-                    <Ionicons name="flash" size={18} color="#FFFFFF" />
-                  </View>
-                  <Text style={styles.heroBrandTitle}>RUNWARS</Text>
-                </View>
+              <Text style={styles.brandWordmark}>
+                Run<Text style={styles.brandWordmarkAccent}>Wars</Text>
+              </Text>
+            </View>
 
-                <View style={styles.heroTextWrap}>
-                  <Text style={styles.heroTagline}>JOIN THE PACK</Text>
-                  <Text style={styles.heroSubtitle}>
-                    Create your runner account. Track every run, crush goals, and climb the leaderboard.
-                  </Text>
-                </View>
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardHeading}>Create Account</Text>
+              <Text style={styles.cardSubtitle}>
+                Enter your details to receive an email verification code.
+              </Text>
+            </View>
+
+            {/* Login / Sign Up Pill Switch */}
+            <View style={styles.modeSwitchTrack}>
+              <TouchableOpacity
+                style={styles.modeSwitchBtn}
+                onPress={() => navigation.popTo('Login')}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.modeSwitchText}>Login</Text>
+              </TouchableOpacity>
+              <View style={[styles.modeSwitchBtn, styles.modeSwitchBtnActive]}>
+                <Text style={[styles.modeSwitchText, styles.modeSwitchTextActive]}>Sign Up</Text>
               </View>
             </View>
 
             {/* Authentication Form Card */}
-            <View style={[styles.card, isDesktop && styles.cardDesktop]}>
-              <View style={styles.cardHeader}>
-                <Text style={styles.cardHeading}>Create Runner Account</Text>
-                <Text style={styles.cardSubtitle}>
-                  Enter your details to receive an email verification code.
-                </Text>
-              </View>
+            <View style={styles.card}>
 
               {/* Error Banner */}
               {apiError ? (
@@ -315,13 +320,14 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
                 size="lg"
                 loading={isLoading}
                 style={styles.submitBtn}
+                rightIcon={<Ionicons name="arrow-forward" size={18} color={colors.textInverse} />}
               />
 
               {/* Login Link */}
               <View style={styles.loginContainer}>
                 <Text style={styles.loginPromptText}>Already registered? </Text>
                 <TouchableOpacity
-                  onPress={() => navigation.navigate('Login')}
+                  onPress={() => navigation.popTo('Login')}
                   activeOpacity={0.7}
                 >
                   <Text style={styles.loginLinkText}>Log In</Text>
@@ -329,8 +335,7 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
               </View>
             </View>
           </Animated.View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 };
@@ -338,7 +343,13 @@ export const SignupScreen: React.FC<Props> = ({ navigation }) => {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#070A0F',
+    backgroundColor: colors.background,
+  },
+  bgImage: {
+    ...StyleSheet.absoluteFill,
+    width: '100%',
+    height: '100%',
+    opacity: 0.85,
   },
   keyboardContainer: {
     flex: 1,
@@ -347,8 +358,8 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    paddingVertical: 16,
-    paddingHorizontal: 16,
+    paddingVertical: 20,
+    paddingHorizontal: 18,
   },
   scrollContentDesktop: {
     paddingVertical: 40,
@@ -356,121 +367,102 @@ const styles = StyleSheet.create({
   mainContainer: {
     width: '100%',
     maxWidth: 440,
-    backgroundColor: '#111622',
-    borderRadius: 20,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: '#1E293B',
-    ...shadows.md,
   },
   mainContainerDesktop: {
-    maxWidth: 900,
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    minHeight: 580,
+    maxWidth: 480,
   },
-  heroSection: {
-    width: '100%',
-    height: 180,
-    position: 'relative',
-    overflow: 'hidden',
-    backgroundColor: '#070A0F',
-  },
-  heroSectionDesktop: {
-    width: '42%',
-    height: 'auto',
-    minHeight: 580,
-  },
-  heroImage: {
-    width: '100%',
-    height: '100%',
-  },
-  heroOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(7, 10, 15, 0.72)',
-    padding: 20,
-    justifyContent: 'space-between',
-  },
-  heroBrandRow: {
-    flexDirection: 'row',
+  brandHeader: {
     alignItems: 'center',
+    marginBottom: 12,
   },
-  heroIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    backgroundColor: '#00FF87',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 8,
+  logoImg: {
+    width: 96,
+    height: 96,
+    marginBottom: -4,
   },
-  heroBrandTitle: {
-    fontSize: 18,
+  brandWordmark: {
+    fontSize: 25,
     fontWeight: '900',
-    color: '#FFFFFF',
-    letterSpacing: 1.5,
-  },
-  heroTextWrap: {
-    marginTop: 'auto',
-  },
-  heroTagline: {
-    fontSize: 18,
-    fontWeight: '800',
+    fontStyle: 'italic',
     color: '#FFFFFF',
     letterSpacing: 0.5,
-    marginBottom: 4,
   },
-  heroSubtitle: {
-    fontSize: 12,
-    color: '#94A3B8',
-    lineHeight: 16,
-  },
-  card: {
-    padding: 24,
-    backgroundColor: '#111622',
-  },
-  cardDesktop: {
-    flex: 1,
-    padding: 36,
-    justifyContent: 'center',
+  brandWordmarkAccent: {
+    color: colors.neonGreen,
   },
   cardHeader: {
-    marginBottom: 18,
+    alignItems: 'center',
+    marginBottom: 16,
   },
   cardHeading: {
-    fontSize: 22,
-    fontWeight: '800',
+    fontSize: 24,
+    fontWeight: '900',
     color: '#FFFFFF',
-    marginBottom: 6,
+    marginBottom: 4,
   },
   cardSubtitle: {
     fontSize: 13,
-    color: '#94A3B8',
+    color: colors.textSecondary,
     lineHeight: 18,
+    textAlign: 'center',
+  },
+  modeSwitchTrack: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(17, 22, 24, 0.92)',
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    padding: 4,
+    marginBottom: 16,
+  },
+  modeSwitchBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeSwitchBtnActive: {
+    backgroundColor: colors.neonGreen,
+    ...shadows.greenGlow,
+  },
+  modeSwitchText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  modeSwitchTextActive: {
+    color: colors.textInverse,
+    fontWeight: '900',
+  },
+  card: {
+    padding: 22,
+    borderRadius: 24,
+    backgroundColor: 'rgba(12, 16, 18, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(33, 45, 46, 0.95)',
+    ...shadows.card,
   },
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#2A0D11',
-    borderColor: '#EF4444',
+    backgroundColor: 'rgba(255, 84, 126, 0.12)',
+    borderColor: 'rgba(255, 84, 126, 0.45)',
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
     marginBottom: 16,
   },
   errorBannerText: {
     fontSize: 12,
-    color: '#F87171',
+    color: '#FDA4AF',
     fontWeight: '500',
     marginLeft: 8,
     flex: 1,
   },
   submitBtn: {
+    borderRadius: 999,
     marginTop: 8,
     marginBottom: 16,
   },
@@ -482,11 +474,11 @@ const styles = StyleSheet.create({
   },
   loginPromptText: {
     fontSize: 13,
-    color: '#94A3B8',
+    color: colors.textSecondary,
   },
   loginLinkText: {
     fontSize: 13,
-    fontWeight: '700',
-    color: '#00FF87',
+    fontWeight: '800',
+    color: colors.neonGreen,
   },
 });

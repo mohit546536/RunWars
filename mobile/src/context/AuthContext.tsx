@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { authApi, UserProfile } from '../services/api';
+import { authApi, clearApiCache, UserProfile } from '../services/api';
 import { isValidUserGender } from '../utils/avatars';
 import { storage } from '../services/storage';
 
@@ -68,6 +68,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, []);
 
   const setSession = async (newToken: string, newUser: UserProfile) => {
+    const prevUserId = user?.id || user?._id;
+    const nextUserId = newUser?.id || newUser?._id;
+    if ((token && token !== newToken) || (prevUserId && nextUserId && prevUserId !== nextUserId)) {
+      clearApiCache();
+    }
     setToken(newToken);
     setUser(newUser);
     await storage.saveSession(newToken, newUser);
@@ -83,6 +88,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const logout = async () => {
+    clearApiCache();
     try {
       await storage.clearSession();
     } catch (e) {

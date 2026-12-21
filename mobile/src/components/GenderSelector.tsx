@@ -47,7 +47,7 @@ export const GenderSelector: React.FC<GenderSelectorProps> = ({
               <Ionicons
                 name={GENDER_ICONS[option]}
                 size={16}
-                color={isSelected ? '#070A0F' : '#94A3B8'}
+                color={isSelected ? '#050708' : '#9CA8AD'}
               />
               <Text style={[styles.optionText, isSelected && styles.optionTextSelected]}>
                 {option}
@@ -87,16 +87,16 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     paddingHorizontal: 12,
     borderRadius: 12,
-    backgroundColor: '#0B0F17',
+    backgroundColor: '#0B0F10',
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: '#212D2E',
   },
   optionChipSelected: {
-    backgroundColor: '#00FF87',
-    borderColor: '#00FF87',
+    backgroundColor: '#5FF218',
+    borderColor: '#5FF218',
   },
   optionChipError: {
-    borderColor: 'rgba(239, 68, 68, 0.7)',
+    borderColor: 'rgba(255, 84, 126, 0.7)',
   },
   optionText: {
     fontSize: 13,
@@ -104,7 +104,7 @@ const styles = StyleSheet.create({
     color: '#CBD5E1',
   },
   optionTextSelected: {
-    color: '#070A0F',
+    color: '#050708',
     fontWeight: '800',
   },
   errorText: {

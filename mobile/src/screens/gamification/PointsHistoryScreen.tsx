@@ -320,6 +320,6 @@ const styles = StyleSheet.create({
   retryBtnText: {
     fontSize: 13.5,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
 });

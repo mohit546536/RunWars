@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, borderRadius, spacing } from '../theme/colors';
+import { useKeyboardAwareScroll } from './KeyboardAwareScrollView';
 
 interface InputFieldProps extends TextInputProps {
   label: string;
@@ -42,6 +43,7 @@ export const InputField: React.FC<InputFieldProps> = ({
 }) => {
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
+  const { notifyInputFocus } = useKeyboardAwareScroll();
 
   return (
     <View style={[styles.wrapper, containerStyle]}>
@@ -68,6 +70,7 @@ export const InputField: React.FC<InputFieldProps> = ({
           secureTextEntry={secureTextEntry && !isPasswordVisible}
           onFocus={(e) => {
             setIsFocused(true);
+            notifyInputFocus();
             if (onFocus) onFocus(e);
           }}
           onBlur={(e) => {

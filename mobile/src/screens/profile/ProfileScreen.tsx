@@ -16,12 +16,12 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { MainTabParamList, RootStackParamList } from '../../types/navigation';
 import { colors, shadows } from '../../theme/colors';
 import { PlayerAvatar } from '../../components/PlayerAvatar';
-import { StatCircle } from '../../components/StatCircle';
 import { GlowingCard } from '../../components/GlowingCard';
 import { SectionHeader } from '../../components/SectionHeader';
 import { ConfirmDialogModal } from '../../components/ConfirmDialogModal';
 import { useAuth } from '../../context/AuthContext';
 import { useRunning } from '../../context/RunningContext';
+import { useGamificationSummary } from '../../hooks/useGamificationSummary';
 import {
   activitiesApi,
   ActivitySummary,
@@ -46,6 +46,7 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
   const refreshUserRef = useRef(refreshUser);
   refreshUserRef.current = refreshUser;
   const { finishTrigger } = useRunning();
+  const { streak, points, refresh: refreshGamification } = useGamificationSummary(token, finishTrigger);
   const { width: windowWidth } = useWindowDimensions();
   const isDesktop = windowWidth >= 768;
 
@@ -66,6 +67,7 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
       const [activityRes, territoryRes] = await Promise.allSettled([
         activitiesApi.getSummary(token),
         territoryApi.getMyTerritories(token),
+        refreshGamification(),
       ]);
 
       if (activityRes.status === 'fulfilled') {
@@ -150,31 +152,55 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
         showsVerticalScrollIndicator={false}
       >
         <View style={[styles.containerWrapper, isDesktop && styles.containerWrapperDesktop]}>
-          {/* A. Cosmic Purple Curved Hero Header */}
+          {/* Top Header */}
+          <View style={styles.screenTopBar}>
+            <Text style={styles.screenTopTitle}>Profile</Text>
+            <TouchableOpacity
+              style={styles.settingsIconBtn}
+              onPress={() => navigation.navigate('EditProfile')}
+              accessibilityLabel="Edit profile settings"
+              activeOpacity={0.8}
+            >
+              <Ionicons name="settings-outline" size={20} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+
+          {/* A. Obsidian Neon Hero Header */}
           <View style={styles.heroCard}>
-            {/* Decorative atmospheric circles matching reference */}
             <View style={styles.orbTopLeft} />
             <View style={styles.orbTopRight} />
             <View style={styles.orbCenterGlow} />
 
-            <View style={styles.avatarContainer}>
+            <TouchableOpacity
+              style={styles.avatarContainer}
+              onPress={() => navigation.navigate('EditProfile')}
+              activeOpacity={0.86}
+            >
               <PlayerAvatar
                 name={user?.fullName}
                 avatarUrl={user?.avatarUrl}
                 gender={user?.gender}
-                size={94}
-                tone="purple"
-                badgeText="✓"
-                badgeColor={colors.neonCyan}
+                size={102}
+                tone="green"
               />
-            </View>
+              <View style={styles.avatarEditBadge}>
+                <Ionicons name="pencil" size={12} color="#050708" />
+              </View>
+            </TouchableOpacity>
 
-            <Text style={styles.profileName}>{user?.fullName || 'Runner'}</Text>
-            <Text style={styles.profileUsername}>@{user?.username || 'runner'}</Text>
+            <View style={styles.nameWithCrown}>
+              <Text style={styles.profileName}>{user?.fullName || 'Runner'}</Text>
+              <Ionicons name="shield-checkmark" size={16} color={colors.neonGreen} />
+            </View>
+            <Text style={styles.profileUsername}>
+              @{user?.username || 'runner'} • {(points?.balance ?? 0).toLocaleString()} Points
+            </Text>
 
             <View style={styles.verifiedBadge}>
-              <Ionicons name="shield-checkmark" size={12} color={colors.neonCyan} />
-              <Text style={styles.verifiedBadgeText}>VERIFIED RUNNER</Text>
+              <Ionicons name="flame" size={12} color="#FF9F2E" />
+              <Text style={styles.verifiedBadgeText}>
+                {streak?.currentStreak ?? 0} DAY STREAK • VERIFIED RUNNER
+              </Text>
             </View>
 
             <View style={styles.metaInfoGroup}>
@@ -205,44 +231,38 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
               onPress={() => navigation.navigate('EditProfile')}
               activeOpacity={0.82}
             >
-              <Ionicons name="pencil" size={13} color={colors.neonCyan} />
+              <Ionicons name="pencil" size={13} color={colors.neonGreen} />
               <Text style={styles.editProfileBtnText}>Edit Profile</Text>
             </TouchableOpacity>
           </View>
 
-          {/* B. Three Prominent Circular Stat Cards */}
+          {/* B. Three Sleek Obsidian Stat Cards (Runs • Distance • Calories) */}
           {isLoading ? (
             <GlowingCard style={styles.loadingCard}>
-              <ActivityIndicator size="small" color={colors.neonCyan} />
+              <ActivityIndicator size="small" color={colors.neonGreen} />
               <Text style={styles.loadingText}>Syncing player metrics...</Text>
             </GlowingCard>
           ) : (
-            <View style={styles.circlesRow}>
-              <StatCircle
-                tone="gold"
-                size={88}
-                value={summary ? totalKm.toFixed(1) : '--'}
-                label="km run"
-              />
-              <StatCircle
-                tone="cyan"
-                filled
-                size={106}
-                value={ownedSectorsCount}
-                label={myTerritorySummary?.count === 1 ? 'sector owned' : 'sectors owned'}
-                sublabel={
-                  myTerritorySummary?.dominanceScore !== null &&
-                    myTerritorySummary?.dominanceScore !== undefined
-                    ? `${myTerritorySummary.dominanceScore.toLocaleString()} pts`
-                    : 'Area unavailable'
-                }
-              />
-              <StatCircle
-                tone="pink"
-                size={88}
-                value={summary ? String(totalRuns) : '--'}
-                label={totalRuns === 1 ? 'run' : 'runs'}
-              />
+            <View style={styles.statCardsRow}>
+              <View style={styles.statBoxCard}>
+                <Ionicons name="footsteps-outline" size={18} color={colors.neonGreen} />
+                <Text style={styles.statBoxVal}>{summary ? String(totalRuns) : '--'}</Text>
+                <Text style={styles.statBoxLabel}>Runs</Text>
+              </View>
+              <View style={[styles.statBoxCard, styles.statBoxCardMid]}>
+                <Ionicons name="map-outline" size={18} color={colors.neonCyan} />
+                <Text style={[styles.statBoxVal, { color: colors.neonGreen }]}>
+                  {summary ? `${totalKm.toFixed(1)} km` : '--'}
+                </Text>
+                <Text style={styles.statBoxLabel}>Distance</Text>
+              </View>
+              <View style={styles.statBoxCard}>
+                <Ionicons name="flame-outline" size={18} color="#FF9F2E" />
+                <Text style={styles.statBoxVal}>
+                  {summary ? totalCalories.toLocaleString() : '--'}
+                </Text>
+                <Text style={styles.statBoxLabel}>Calories</Text>
+              </View>
             </View>
           )}
 
@@ -274,7 +294,7 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
 
           {/* D. Tab Panel Content */}
           {activeSubTab === 'week' && (
-            <GlowingCard glow="purple" style={styles.subTabCard}>
+            <GlowingCard glow="green" style={styles.subTabCard}>
               {weeklyDays.length > 0 ? (
                 <>
                   <View style={styles.weeklyBubbleRow}>
@@ -308,7 +328,7 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
                           <Text
                             style={[
                               styles.dayChar,
-                              isSelected && { color: colors.neonCyan, fontWeight: '900' },
+                              isSelected && { color: colors.neonGreen, fontWeight: '900' },
                             ]}
                           >
                             {day.day?.slice(0, 1).toUpperCase() || '-'}
@@ -335,7 +355,7 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
           )}
 
           {activeSubTab === 'land' && (
-            <GlowingCard glow="blue" style={styles.subTabCard}>
+            <GlowingCard glow="green" style={styles.subTabCard}>
               {territoryUnavailable ? (
                 <Text style={styles.emptyPanelText}>
                   Territory data currently unavailable. Open Territory to retry.
@@ -421,18 +441,39 @@ export const ProfileScreen: React.FC<Props> = ({ navigation }) => {
             </GlowingCard>
           )}
 
-          {/* E. Account Settings / Actions (Preserving every existing action handler) */}
-          <SectionHeader title="Account Actions" accentColor={colors.neonCyan} />
+          {/* E. Account Settings / Actions */}
+          <SectionHeader title="Account Actions" accentColor={colors.neonGreen} />
 
           <GlowingCard style={styles.actionCard}>
+            <TouchableOpacity
+              style={styles.actionRow}
+              onPress={() => navigation.navigate('TerritoryTab')}
+              activeOpacity={0.7}
+            >
+              <View style={styles.actionLeft}>
+                <View style={[styles.actionIconWrap, { backgroundColor: 'rgba(95, 242, 24, 0.14)' }]}>
+                  <Ionicons name="location-outline" size={18} color={colors.neonGreen} />
+                </View>
+                <View>
+                  <Text style={styles.actionLabel}>My Territory</Text>
+                  <Text style={styles.actionSubLabel}>
+                    {ownedSectorsCount !== '--' ? `${ownedSectorsCount} owned` : 'View battlefield map'}
+                  </Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
+            </TouchableOpacity>
+
+            <View style={styles.actionDivider} />
+
             <TouchableOpacity
               style={styles.actionRow}
               onPress={() => navigation.navigate('ActivityHistory')}
               activeOpacity={0.7}
             >
               <View style={styles.actionLeft}>
-                <View style={[styles.actionIconWrap, { backgroundColor: 'rgba(39, 232, 255, 0.14)' }]}>
-                  <Ionicons name="time-outline" size={18} color={colors.neonCyan} />
+                <View style={[styles.actionIconWrap, { backgroundColor: 'rgba(167, 107, 255, 0.16)' }]}>
+                  <Ionicons name="time-outline" size={18} color={colors.purple} />
                 </View>
                 <View>
                   <Text style={styles.actionLabel}>Activity History</Text>
@@ -610,26 +651,48 @@ const styles = StyleSheet.create({
   containerWrapperDesktop: {
     maxWidth: 680,
   },
+  screenTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  screenTopTitle: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: '#FFFFFF',
+    letterSpacing: 0.3,
+  },
+  settingsIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   heroCard: {
     alignItems: 'center',
     paddingVertical: 24,
     paddingHorizontal: 20,
     borderRadius: 28,
-    backgroundColor: '#1B184B',
+    backgroundColor: '#0D1311',
     borderWidth: 1.25,
-    borderColor: 'rgba(167, 107, 255, 0.4)',
-    marginBottom: 22,
+    borderColor: 'rgba(95, 242, 24, 0.3)',
+    marginBottom: 18,
     overflow: 'hidden',
     position: 'relative',
-    ...shadows.purpleGlow,
+    ...shadows.card,
   },
   orbTopLeft: {
     position: 'absolute',
     width: 150,
     height: 150,
     borderRadius: 75,
-    backgroundColor: 'rgba(167, 107, 255, 0.16)',
-    top: -50,
+    backgroundColor: 'rgba(95, 242, 24, 0.08)',
+    top: -55,
     left: -40,
   },
   orbTopRight: {
@@ -637,21 +700,40 @@ const styles = StyleSheet.create({
     width: 170,
     height: 170,
     borderRadius: 85,
-    backgroundColor: 'rgba(57, 140, 255, 0.14)',
-    top: -30,
+    backgroundColor: 'rgba(39, 232, 255, 0.06)',
+    top: -35,
     right: -50,
   },
   orbCenterGlow: {
     position: 'absolute',
-    width: 110,
-    height: 110,
-    borderRadius: 55,
-    backgroundColor: 'rgba(39, 232, 255, 0.08)',
-    bottom: -35,
-    left: '28%',
+    width: 120,
+    height: 120,
+    borderRadius: 60,
+    backgroundColor: 'rgba(95, 242, 24, 0.06)',
+    bottom: -40,
+    left: '30%',
   },
   avatarContainer: {
     marginBottom: 12,
+    position: 'relative',
+  },
+  avatarEditBadge: {
+    position: 'absolute',
+    bottom: 2,
+    right: 2,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: colors.neonGreen,
+    borderWidth: 2,
+    borderColor: '#0D1311',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nameWithCrown: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   profileName: {
     fontSize: 22,
@@ -661,7 +743,7 @@ const styles = StyleSheet.create({
   },
   profileUsername: {
     fontSize: 13,
-    color: '#C4B5FD',
+    color: colors.textSecondary,
     fontWeight: '700',
     marginTop: 2,
     marginBottom: 10,
@@ -669,19 +751,19 @@ const styles = StyleSheet.create({
   verifiedBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(39, 232, 255, 0.14)',
-    borderRadius: 12,
-    paddingHorizontal: 10,
+    backgroundColor: 'rgba(95, 242, 24, 0.12)',
+    borderRadius: 999,
+    paddingHorizontal: 11,
     paddingVertical: 4,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: 'rgba(39, 232, 255, 0.4)',
+    borderColor: 'rgba(95, 242, 24, 0.36)',
     gap: 5,
   },
   verifiedBadgeText: {
     fontSize: 10,
     fontWeight: '900',
-    color: colors.neonCyan,
+    color: colors.neonGreen,
     letterSpacing: 0.6,
   },
   metaInfoGroup: {
@@ -700,7 +782,7 @@ const styles = StyleSheet.create({
   },
   profileBio: {
     fontSize: 12,
-    color: '#E2E8F0',
+    color: '#DCE4E6',
     textAlign: 'center',
     fontStyle: 'italic',
     marginTop: 10,
@@ -710,26 +792,49 @@ const styles = StyleSheet.create({
   editProfileBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(7, 11, 27, 0.72)',
-    borderRadius: 16,
-    paddingHorizontal: 16,
+    backgroundColor: 'rgba(5, 7, 8, 0.78)',
+    borderRadius: 999,
+    paddingHorizontal: 18,
     paddingVertical: 8,
     marginTop: 14,
     borderWidth: 1,
-    borderColor: 'rgba(39, 232, 255, 0.4)',
+    borderColor: 'rgba(95, 242, 24, 0.42)',
     gap: 6,
   },
   editProfileBtnText: {
     fontSize: 12,
     fontWeight: '800',
-    color: colors.neonCyan,
+    color: colors.neonGreen,
   },
-  circlesRow: {
+  statCardsRow: {
     flexDirection: 'row',
+    gap: 10,
+    marginBottom: 20,
+  },
+  statBoxCard: {
+    flex: 1,
+    backgroundColor: colors.surface,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    paddingVertical: 14,
+    paddingHorizontal: 8,
     alignItems: 'center',
-    justifyContent: 'space-around',
-    marginBottom: 22,
-    paddingHorizontal: 4,
+    gap: 4,
+  },
+  statBoxCardMid: {
+    borderColor: 'rgba(95, 242, 24, 0.34)',
+    backgroundColor: '#0E150F',
+  },
+  statBoxVal: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: '#FFFFFF',
+  },
+  statBoxLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.textSecondary,
   },
   loadingCard: {
     padding: 24,
@@ -759,7 +864,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   subTabTextActive: {
-    color: colors.neonCyan,
+    color: colors.neonGreen,
     fontWeight: '800',
   },
   subTabDot: {
@@ -770,8 +875,8 @@ const styles = StyleSheet.create({
     marginTop: 5,
   },
   subTabDotActive: {
-    backgroundColor: colors.neonCyan,
-    shadowColor: colors.neonCyan,
+    backgroundColor: colors.neonGreen,
+    shadowColor: colors.neonGreen,
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.9,
     shadowRadius: 6,
@@ -798,18 +903,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   dayBubble: {
-    backgroundColor: '#253262',
+    backgroundColor: '#1B2527',
     borderWidth: 1,
-    borderColor: '#374785',
+    borderColor: '#29373A',
   },
   dayBubbleActiveData: {
-    backgroundColor: '#3B4E94',
-    borderColor: colors.electricBlue,
+    backgroundColor: '#24461B',
+    borderColor: colors.neonGreenDark,
   },
   dayBubbleSelected: {
-    backgroundColor: colors.neonCyan,
+    backgroundColor: colors.neonGreen,
     borderColor: '#FFFFFF',
-    shadowColor: colors.neonCyan,
+    shadowColor: colors.neonGreen,
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.85,
     shadowRadius: 12,
@@ -871,7 +976,7 @@ const styles = StyleSheet.create({
   landScore: {
     fontSize: 13,
     fontWeight: '900',
-    color: colors.neonCyan,
+    color: colors.neonGreen,
   },
   emptyLandWrap: {
     alignItems: 'center',
@@ -884,7 +989,7 @@ const styles = StyleSheet.create({
   openTerritoryLinkText: {
     fontSize: 12.5,
     fontWeight: '800',
-    color: colors.neonCyan,
+    color: colors.neonGreen,
   },
   badgesGrid: {
     flexDirection: 'row',

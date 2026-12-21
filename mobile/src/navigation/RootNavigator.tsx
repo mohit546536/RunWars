@@ -16,6 +16,7 @@ import { ActivityDetailScreen } from '../screens/activity/ActivityDetailScreen';
 import { EditProfileScreen } from '../screens/profile/EditProfileScreen';
 import { ProfileCompletionScreen } from '../screens/profile/ProfileCompletionScreen';
 import { EventDetailScreen } from '../screens/events/EventDetailScreen';
+import { ExternalEventDetailScreen } from '../screens/events/ExternalEventDetailScreen';
 import { EventLeaderboardScreen } from '../screens/events/EventLeaderboardScreen';
 import { PointsHistoryScreen } from '../screens/gamification/PointsHistoryScreen';
 import { StreakDetailsScreen } from '../screens/gamification/StreakDetailsScreen';
@@ -38,8 +39,22 @@ const AuthNavigator: React.FC = () => {
         animation: 'slide_from_right',
       }}
     >
-      <AuthStack.Screen name="Login" component={LoginScreen} />
-      <AuthStack.Screen name="Signup" component={SignupScreen} />
+      <AuthStack.Screen
+        name="Login"
+        component={LoginScreen}
+        options={{
+          animation: 'slide_from_left',
+          animationDuration: 280,
+        }}
+      />
+      <AuthStack.Screen
+        name="Signup"
+        component={SignupScreen}
+        options={{
+          animation: 'slide_from_right',
+          animationDuration: 280,
+        }}
+      />
       <AuthStack.Screen name="VerifyEmailOtp" component={VerifyEmailOtpScreen} />
       <AuthStack.Screen name="ForgotPassword" component={ForgotPasswordScreen} />
       <AuthStack.Screen name="ResetPasswordOtp" component={ResetPasswordOtpScreen} />
@@ -98,6 +113,11 @@ export const RootNavigator: React.FC = () => {
             <RootStack.Screen
               name="EventDetail"
               component={EventDetailScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <RootStack.Screen
+              name="ExternalEventDetail"
+              component={ExternalEventDetailScreen}
               options={{ animation: 'slide_from_right' }}
             />
             <RootStack.Screen

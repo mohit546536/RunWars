@@ -1,8 +1,75 @@
 import { Platform } from 'react-native';
 import { UserGender, VALID_GENDERS } from '../utils/avatars';
+import {
+  API_CACHE_TTLS_MS,
+  ApiCacheNamespace,
+  buildAuthScopeKey,
+  sharedApiCache,
+} from './apiCache';
 
 export { VALID_GENDERS };
 export type { UserGender };
+
+export interface CacheReadOptions {
+  forceRefresh?: boolean;
+}
+
+const pendingNotificationReads = new Map<string, Map<string, number>>();
+
+function addPendingNotificationRead(scopeKey: string, notificationId: string): void {
+  let scopeMap = pendingNotificationReads.get(scopeKey);
+  if (!scopeMap) {
+    scopeMap = new Map<string, number>();
+    pendingNotificationReads.set(scopeKey, scopeMap);
+  }
+  scopeMap.set(notificationId, (scopeMap.get(notificationId) ?? 0) + 1);
+}
+
+function removePendingNotificationRead(scopeKey: string, notificationId: string): void {
+  const scopeMap = pendingNotificationReads.get(scopeKey);
+  if (!scopeMap) return;
+  const nextCount = (scopeMap.get(notificationId) ?? 0) - 1;
+  if (nextCount <= 0) {
+    scopeMap.delete(notificationId);
+    if (scopeMap.size === 0) {
+      pendingNotificationReads.delete(scopeKey);
+    }
+  } else {
+    scopeMap.set(notificationId, nextCount);
+  }
+}
+
+function applyPendingNotificationReads(
+  response: NotificationsResponse,
+  scopeKey: string
+): NotificationsResponse {
+  const scopeMap = pendingNotificationReads.get(scopeKey);
+  if (!scopeMap || scopeMap.size === 0) return response;
+
+  let newlyMarkedRead = 0;
+  const notifications = response.notifications.map((n) => {
+    if (!n.isRead && scopeMap.has(n.id)) {
+      newlyMarkedRead += 1;
+      return { ...n, isRead: true };
+    }
+    return n;
+  });
+
+  if (newlyMarkedRead === 0) return response;
+  return {
+    unreadCount: Math.max(0, response.unreadCount - newlyMarkedRead),
+    notifications,
+  };
+}
+
+export function clearApiCache(): void {
+  pendingNotificationReads.clear();
+  sharedApiCache.clearAll();
+}
+
+export function invalidateApiCacheNamespaces(namespaces: ApiCacheNamespace[]): void {
+  sharedApiCache.invalidateNamespaces(namespaces);
+}
 
 const DEFAULT_PRODUCTION_API_URL = 'https://runwars-backend-eyco.onrender.com';
 
@@ -299,19 +366,71 @@ export interface ApiResponse<T = any> {
   verificationToken?: string;
 }
 
+export function isHtmlPayload(raw: string, contentType?: string | null): boolean {
+  const ct = (contentType || '').toLowerCase();
+  if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) {
+    return true;
+  }
+  const trimmed = (raw || '').trimStart();
+  return (
+    /^<!doctype\s+html/i.test(trimmed) ||
+    /^<html[\s>]/i.test(trimmed) ||
+    /^<(head|body|title|div|center|pre|script|style)[\s>]/i.test(trimmed)
+  );
+}
+
+export function buildSafeHttpErrorMessage(
+  status: number,
+  rawText: string,
+  contentType?: string | null
+): string {
+  const isHtml = isHtmlPayload(rawText, contentType);
+  if (isHtml || rawText.length > 300 || /<\s*\/?\s*[a-z][\s\S]*>/i.test(rawText)) {
+    if (status === 429) {
+      return 'Too many requests. Please wait a moment and try again.';
+    }
+    if (status === 404) {
+      return 'The requested service endpoint is temporarily unavailable. Please try again.';
+    }
+    if (status === 502 || status === 503 || status === 504) {
+      return 'The server is waking up or temporarily unavailable. Please try again in a few seconds.';
+    }
+    return 'Unable to complete your request right now. Please try again.';
+  }
+  const clean = rawText.trim();
+  return clean || `Request failed with status ${status}.`;
+}
+
 async function handleResponse<T>(res: Response): Promise<ApiResponse<T>> {
   const contentType = res.headers.get('content-type');
   if (contentType && contentType.includes('application/json')) {
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.message || `Request failed with status ${res.status}`);
+    const rawBody = await res.text();
+    let data: any = null;
+    if (rawBody.trim()) {
+      try {
+        data = JSON.parse(rawBody);
+      } catch {
+        throw new Error(buildSafeHttpErrorMessage(res.status, rawBody, contentType));
+      }
     }
-    return data;
+    if (!res.ok) {
+      const serverMsg = typeof data?.message === 'string' ? data.message : '';
+      const safeMsg =
+        serverMsg && !isHtmlPayload(serverMsg) && serverMsg.length <= 300
+          ? serverMsg
+          : buildSafeHttpErrorMessage(res.status, serverMsg || rawBody, contentType);
+      throw new Error(safeMsg);
+    }
+    return (data || { success: false }) as ApiResponse<T>;
   }
 
+  const text = await res.text();
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || `Request failed with status ${res.status}`);
+    throw new Error(buildSafeHttpErrorMessage(res.status, text, contentType));
+  }
+
+  if (isHtmlPayload(text, contentType) || text.trim().length > 0) {
+    throw new Error('The server returned an unexpected response. Please try again in a few seconds.');
   }
 
   return { success: true } as ApiResponse<T>;
@@ -465,7 +584,15 @@ export const authApi = {
         },
         body: JSON.stringify(data),
       });
-      return await handleResponse<UserProfile>(res);
+      const json = await handleResponse<UserProfile>(res);
+      sharedApiCache.invalidateNamespaces([
+        'auth',
+        'territories',
+        'territoryLeaderboard',
+        'players',
+        'leaderboard',
+      ]);
+      return json;
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -516,19 +643,37 @@ export const activitiesApi = {
   /**
    * Fetch authenticated user's actual saved activities (newest first, with optional pagination)
    */
-  async getActivities(token: string, page = 1, limit = 50): Promise<ActivityRecord[]> {
+  async getActivities(
+    token: string,
+    page = 1,
+    limit = 50,
+    options?: CacheReadOptions
+  ): Promise<ActivityRecord[]> {
+    const scopeKey = buildAuthScopeKey(token);
+    const cacheKey = `GET:/api/activities?page=${page}&limit=${limit}`;
     try {
-      const res = await apiFetch(`/api/activities?page=${page}&limit=${limit}`, {
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'activities',
+          key: cacheKey,
+          ttlMs: API_CACHE_TTLS_MS.activitiesList,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
         },
-      });
-      const json = await handleResponse<ActivityRecord[]>(res);
-      if (!Array.isArray(json?.data)) {
-        throw new Error('Invalid activities response from server.');
-      }
-      return json.data;
+        async () => {
+          const res = await apiFetch(`/api/activities?page=${page}&limit=${limit}`, {
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+          });
+          const json = await handleResponse<ActivityRecord[]>(res);
+          if (!Array.isArray(json?.data)) {
+            throw new Error('Invalid activities response from server.');
+          }
+          return json.data;
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -559,19 +704,31 @@ export const activitiesApi = {
   /**
    * Fetch real activity summary for today, this week, and all-time
    */
-  async getSummary(token: string): Promise<ActivitySummary> {
+  async getSummary(token: string, options?: CacheReadOptions): Promise<ActivitySummary> {
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      const res = await apiFetch('/api/activities/summary', {
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'activities',
+          key: 'GET:/api/activities/summary',
+          ttlMs: API_CACHE_TTLS_MS.activitiesSummary,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
         },
-      });
-      const json = await handleResponse<ActivitySummary>(res);
-      if (!json?.summary) {
-        throw new Error('Invalid activity summary response from server.');
-      }
-      return json.summary;
+        async () => {
+          const res = await apiFetch('/api/activities/summary', {
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+          });
+          const json = await handleResponse<ActivitySummary>(res);
+          if (!json?.summary) {
+            throw new Error('Invalid activity summary response from server.');
+          }
+          return json.summary;
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -601,7 +758,20 @@ export const activitiesApi = {
         },
         body: JSON.stringify(data),
       });
-      return await handleResponse(res);
+      const json = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces([
+        'activities',
+        'streak',
+        'events',
+        'points',
+        'notifications',
+        'leaderboard',
+        'dailyLeaderboard',
+        'territoryLeaderboard',
+        'territories',
+        'players',
+      ]);
+      return json;
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -619,7 +789,20 @@ export const activitiesApi = {
           Authorization: `Bearer ${token}`,
         },
       });
-      return await handleResponse<{ deletedId?: string }>(res);
+      const json = await handleResponse<{ deletedId?: string }>(res);
+      sharedApiCache.invalidateNamespaces([
+        'activities',
+        'streak',
+        'events',
+        'points',
+        'notifications',
+        'leaderboard',
+        'dailyLeaderboard',
+        'territoryLeaderboard',
+        'territories',
+        'players',
+      ]);
+      return json;
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -627,16 +810,77 @@ export const activitiesApi = {
 };
 
 export const leaderboardApi = {
+  peekCachedTodayLeaderboard(): { data: LeaderboardRunner[]; isFresh: boolean } | null {
+    const hit = sharedApiCache.peek<LeaderboardRunner[]>(
+      'GET:/api/leaderboard/today',
+      'public',
+      { allowStale: true }
+    );
+    return hit ? { data: hit.value, isFresh: hit.isFresh } : null;
+  },
+
+  /**
+   * Fetch verified users ranked by completed running distance for today (IST)
+   */
+  async getTodayLeaderboard(options?: CacheReadOptions): Promise<LeaderboardRunner[]> {
+    try {
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'dailyLeaderboard',
+          key: 'GET:/api/leaderboard/today',
+          ttlMs: API_CACHE_TTLS_MS.dailyLeaderboard,
+          scopeKey: 'public',
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const res = await apiFetch('/api/leaderboard/today', {
+            headers: { 'Content-Type': 'application/json' },
+          });
+          const json = await handleResponse<LeaderboardRunner[]>(res);
+          return Array.isArray(json.data) ? json.data : [];
+        }
+      );
+    } catch (err: any) {
+      throw formatNetworkError(err);
+    }
+  },
+
+  peekCachedLeaderboard(
+    timeframe: 'weekly' | 'allTime' = 'allTime'
+  ): { data: LeaderboardRunner[]; isFresh: boolean } | null {
+    const hit = sharedApiCache.peek<LeaderboardRunner[]>(
+      `GET:/api/leaderboard?timeframe=${timeframe}`,
+      'public',
+      { allowStale: true }
+    );
+    return hit ? { data: hit.value, isFresh: hit.isFresh } : null;
+  },
+
   /**
    * Fetch real community rankings from MongoDB Atlas (never fake data)
    */
-  async getLeaderboard(timeframe: 'weekly' | 'allTime' = 'allTime'): Promise<LeaderboardRunner[]> {
+  async getLeaderboard(
+    timeframe: 'weekly' | 'allTime' = 'allTime',
+    options?: CacheReadOptions
+  ): Promise<LeaderboardRunner[]> {
+    const cacheKey = `GET:/api/leaderboard?timeframe=${timeframe}`;
     try {
-      const res = await apiFetch(`/api/leaderboard?timeframe=${timeframe}`, {
-        headers: { 'Content-Type': 'application/json' },
-      });
-      const json = await handleResponse<LeaderboardRunner[]>(res);
-      return json.data || [];
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'leaderboard',
+          key: cacheKey,
+          ttlMs: API_CACHE_TTLS_MS.leaderboard,
+          scopeKey: 'public',
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const res = await apiFetch(`/api/leaderboard?timeframe=${timeframe}`, {
+            headers: { 'Content-Type': 'application/json' },
+          });
+          const json = await handleResponse<LeaderboardRunner[]>(res);
+          return json.data || [];
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -784,6 +1028,57 @@ function sanitizeTerritoryRecord(raw: any): TerritoryRecord | null {
 }
 
 export const territoryApi = {
+  peekCachedTerritories(
+    minLat?: number,
+    maxLat?: number,
+    minLng?: number,
+    maxLng?: number,
+    token?: string
+  ): { data: TerritoryRecord[]; isFresh: boolean } | null {
+    let path = '/api/territories';
+    if (
+      minLat !== undefined &&
+      maxLat !== undefined &&
+      minLng !== undefined &&
+      maxLng !== undefined
+    ) {
+      path += `?minLat=${minLat}&maxLat=${maxLat}&minLng=${minLng}&maxLng=${maxLng}`;
+    }
+    const hit = sharedApiCache.peek<TerritoryRecord[]>(
+      `GET:${path}`,
+      buildAuthScopeKey(token),
+      { allowStale: true }
+    );
+    return hit ? { data: hit.value, isFresh: hit.isFresh } : null;
+  },
+
+  peekCachedMyTerritories(token: string): { data: MyTerritoriesSummary; isFresh: boolean } | null {
+    const hit = sharedApiCache.peek<MyTerritoriesSummary>(
+      'GET:/api/territories/my',
+      buildAuthScopeKey(token),
+      { allowStale: true }
+    );
+    return hit ? { data: hit.value, isFresh: hit.isFresh } : null;
+  },
+
+  peekCachedLeaderboard(): { data: TerritoryLeaderboardRunner[]; isFresh: boolean } | null {
+    const hit = sharedApiCache.peek<TerritoryLeaderboardRunner[]>(
+      'GET:/api/territories/leaderboard',
+      'public',
+      { allowStale: true }
+    );
+    return hit ? { data: hit.value, isFresh: hit.isFresh } : null;
+  },
+
+  peekCachedPlayers(token: string): { data: TerritoryPlayersResponse; isFresh: boolean } | null {
+    const hit = sharedApiCache.peek<TerritoryPlayersResponse>(
+      'GET:/api/territories/players',
+      buildAuthScopeKey(token),
+      { allowStale: true }
+    );
+    return hit ? { data: hit.value, isFresh: hit.isFresh } : null;
+  },
+
   /**
    * Fetch shared map territories from backend (with response validation)
    */
@@ -792,30 +1087,43 @@ export const territoryApi = {
     maxLat?: number,
     minLng?: number,
     maxLng?: number,
-    token?: string
+    token?: string,
+    options?: CacheReadOptions
   ): Promise<TerritoryRecord[]> {
+    let path = '/api/territories';
+    if (
+      minLat !== undefined &&
+      maxLat !== undefined &&
+      minLng !== undefined &&
+      maxLng !== undefined
+    ) {
+      path += `?minLat=${minLat}&maxLat=${maxLat}&minLng=${minLng}&maxLng=${maxLng}`;
+    }
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      let path = '/api/territories';
-      if (
-        minLat !== undefined &&
-        maxLat !== undefined &&
-        minLng !== undefined &&
-        maxLng !== undefined
-      ) {
-        path += `?minLat=${minLat}&maxLat=${maxLat}&minLng=${minLng}&maxLng=${maxLng}`;
-      }
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const res = await apiFetch(path, { headers });
-      const json = await handleResponse<TerritoryRecord[]>(res);
-      if (!Array.isArray(json?.data)) {
-        throw new Error('Invalid territories response from server.');
-      }
-      return json.data
-        .map(sanitizeTerritoryRecord)
-        .filter((item): item is TerritoryRecord => item !== null);
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'territories',
+          key: `GET:${path}`,
+          ttlMs: API_CACHE_TTLS_MS.territories,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token) {
+            headers.Authorization = `Bearer ${token}`;
+          }
+          const res = await apiFetch(path, { headers });
+          const json = await handleResponse<TerritoryRecord[]>(res);
+          if (!Array.isArray(json?.data)) {
+            throw new Error('Invalid territories response from server.');
+          }
+          return json.data
+            .map(sanitizeTerritoryRecord)
+            .filter((item): item is TerritoryRecord => item !== null);
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -824,33 +1132,48 @@ export const territoryApi = {
   /**
    * Fetch authenticated runner's territory summary and owned zones
    */
-  async getMyTerritories(token: string): Promise<MyTerritoriesSummary> {
+  async getMyTerritories(
+    token: string,
+    options?: CacheReadOptions
+  ): Promise<MyTerritoriesSummary> {
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      const res = await apiFetch('/api/territories/my', {
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      });
-      const json: any = await handleResponse<TerritoryRecord[]>(res);
-      const validList = Array.isArray(json?.data)
-        ? json.data
-            .map(sanitizeTerritoryRecord)
-            .filter((item: TerritoryRecord | null): item is TerritoryRecord => item !== null)
-        : [];
-      return {
-        count: typeof json?.count === 'number' && Number.isFinite(json.count) ? json.count : null,
-        dominanceScore:
-          typeof json?.dominanceScore === 'number' && Number.isFinite(json.dominanceScore)
-            ? json.dominanceScore
-            : null,
-        totalAreaKm2:
-          typeof json?.totalAreaKm2 === 'number' && Number.isFinite(json.totalAreaKm2)
-            ? json.totalAreaKm2
-            : null,
-        atRiskCount:
-          typeof json?.atRiskCount === 'number' && Number.isFinite(json.atRiskCount)
-            ? json.atRiskCount
-            : null,
-        data: validList,
-      };
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'territories',
+          key: 'GET:/api/territories/my',
+          ttlMs: API_CACHE_TTLS_MS.myTerritories,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const res = await apiFetch('/api/territories/my', {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          });
+          const json: any = await handleResponse<TerritoryRecord[]>(res);
+          const validList = Array.isArray(json?.data)
+            ? json.data
+                .map(sanitizeTerritoryRecord)
+                .filter((item: TerritoryRecord | null): item is TerritoryRecord => item !== null)
+            : [];
+          return {
+            count: typeof json?.count === 'number' && Number.isFinite(json.count) ? json.count : null,
+            dominanceScore:
+              typeof json?.dominanceScore === 'number' && Number.isFinite(json.dominanceScore)
+                ? json.dominanceScore
+                : null,
+            totalAreaKm2:
+              typeof json?.totalAreaKm2 === 'number' && Number.isFinite(json.totalAreaKm2)
+                ? json.totalAreaKm2
+                : null,
+            atRiskCount:
+              typeof json?.atRiskCount === 'number' && Number.isFinite(json.atRiskCount)
+                ? json.atRiskCount
+                : null,
+            data: validList,
+          };
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -866,7 +1189,16 @@ export const territoryApi = {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ activityId }),
       });
-      return await handleResponse(res);
+      const json = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces([
+        'territories',
+        'territoryLeaderboard',
+        'players',
+        'points',
+        'notifications',
+        'activities',
+      ]);
+      return json;
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -875,50 +1207,61 @@ export const territoryApi = {
   /**
    * Fetch complete territory leaderboard across all paginated pages (including zero-territory users)
    */
-  async getLeaderboard(): Promise<TerritoryLeaderboardRunner[]> {
+  async getLeaderboard(options?: CacheReadOptions): Promise<TerritoryLeaderboardRunner[]> {
     try {
-      const pageLimit = 100;
-      const byUser = new Map<string, TerritoryLeaderboardRunner>();
-      const pushBatch = (batch: TerritoryLeaderboardRunner[]) => {
-        for (const item of batch) {
-          if (!item || !item.userId) continue;
-          const uid = String(item.userId);
-          const existing = byUser.get(uid);
-          if (!existing || (item.areaKm2 || 0) > (existing.areaKm2 || 0)) {
-            byUser.set(uid, item);
-          }
-        }
-      };
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'territoryLeaderboard',
+          key: 'GET:/api/territories/leaderboard',
+          ttlMs: API_CACHE_TTLS_MS.territoryLeaderboard,
+          scopeKey: 'public',
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const pageLimit = 100;
+          const byUser = new Map<string, TerritoryLeaderboardRunner>();
+          const pushBatch = (batch: TerritoryLeaderboardRunner[]) => {
+            for (const item of batch) {
+              if (!item || !item.userId) continue;
+              const uid = String(item.userId);
+              const existing = byUser.get(uid);
+              if (!existing || (item.areaKm2 || 0) > (existing.areaKm2 || 0)) {
+                byUser.set(uid, item);
+              }
+            }
+          };
 
-      const res = await apiFetch(`/api/territories/leaderboard?page=1&limit=${pageLimit}`, {
-        headers: { 'Content-Type': 'application/json' },
-      });
-      const json: any = await handleResponse<TerritoryLeaderboardRunner[]>(res);
-      const firstBatch: TerritoryLeaderboardRunner[] = Array.isArray(json?.data) ? json.data : [];
-      pushBatch(firstBatch);
-
-      if (json?.hasMore === true) {
-        const limit =
-          typeof json.limit === 'number' && json.limit > 0 ? json.limit : firstBatch.length || pageLimit;
-        const maxPages =
-          typeof json.totalPages === 'number' && json.totalPages > 0 ? json.totalPages : 1000;
-        let page = (typeof json.page === 'number' ? json.page : 1) + 1;
-        while (page <= maxPages) {
-          const nextRes = await apiFetch(`/api/territories/leaderboard?page=${page}&limit=${limit}`, {
+          const res = await apiFetch(`/api/territories/leaderboard?page=1&limit=${pageLimit}`, {
             headers: { 'Content-Type': 'application/json' },
           });
-          const nextJson: any = await handleResponse<TerritoryLeaderboardRunner[]>(nextRes);
-          const batch: TerritoryLeaderboardRunner[] = Array.isArray(nextJson?.data)
-            ? nextJson.data
-            : [];
-          if (batch.length === 0) break;
-          pushBatch(batch);
-          if (!nextJson?.hasMore) break;
-          page += 1;
-        }
-      }
+          const json: any = await handleResponse<TerritoryLeaderboardRunner[]>(res);
+          const firstBatch: TerritoryLeaderboardRunner[] = Array.isArray(json?.data) ? json.data : [];
+          pushBatch(firstBatch);
 
-      return Array.from(byUser.values());
+          if (json?.hasMore === true) {
+            const limit =
+              typeof json.limit === 'number' && json.limit > 0 ? json.limit : firstBatch.length || pageLimit;
+            const maxPages =
+              typeof json.totalPages === 'number' && json.totalPages > 0 ? json.totalPages : 1000;
+            let page = (typeof json.page === 'number' ? json.page : 1) + 1;
+            while (page <= maxPages) {
+              const nextRes = await apiFetch(`/api/territories/leaderboard?page=${page}&limit=${limit}`, {
+                headers: { 'Content-Type': 'application/json' },
+              });
+              const nextJson: any = await handleResponse<TerritoryLeaderboardRunner[]>(nextRes);
+              const batch: TerritoryLeaderboardRunner[] = Array.isArray(nextJson?.data)
+                ? nextJson.data
+                : [];
+              if (batch.length === 0) break;
+              pushBatch(batch);
+              if (!nextJson?.hasMore) break;
+              page += 1;
+            }
+          }
+
+          return Array.from(byUser.values());
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -927,21 +1270,36 @@ export const territoryApi = {
   /**
    * Fetch all genuine registered players with real running distance & territory stats
    */
-  async getPlayers(token: string): Promise<TerritoryPlayersResponse> {
+  async getPlayers(
+    token: string,
+    options?: CacheReadOptions
+  ): Promise<TerritoryPlayersResponse> {
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      const res = await apiFetch('/api/territories/players', {
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      });
-      const json: any = await handleResponse<RegisteredPlayerRecord[]>(res);
-      if (!Array.isArray(json?.data)) {
-        throw new Error('Invalid registered players response from server.');
-      }
-      return {
-        currentUserId: String(json.currentUserId || ''),
-        count: typeof json.count === 'number' ? json.count : json.data.length,
-        territorySystemStatus: json.territorySystemStatus,
-        data: json.data,
-      };
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'players',
+          key: 'GET:/api/territories/players',
+          ttlMs: API_CACHE_TTLS_MS.players,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const res = await apiFetch('/api/territories/players', {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          });
+          const json: any = await handleResponse<RegisteredPlayerRecord[]>(res);
+          if (!Array.isArray(json?.data)) {
+            throw new Error('Invalid registered players response from server.');
+          }
+          return {
+            currentUserId: String(json.currentUserId || ''),
+            count: typeof json.count === 'number' ? json.count : json.data.length,
+            territorySystemStatus: json.territorySystemStatus,
+            data: json.data,
+          };
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -1108,16 +1466,32 @@ export const eventsApi = {
   /**
    * Fetch all published community events (live, upcoming, completed)
    */
-  async getEvents(token?: string | null, tab?: string): Promise<EventRecord[]> {
+  async getEvents(
+    token?: string | null,
+    tab?: string,
+    options?: CacheReadOptions
+  ): Promise<EventRecord[]> {
+    const query = tab ? `?tab=${encodeURIComponent(tab)}` : '';
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const query = tab ? `?tab=${encodeURIComponent(tab)}` : '';
-      const res = await apiFetch(`/api/events${query}`, { headers });
-      const json = await handleResponse<EventRecord[]>(res);
-      return json.data || [];
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'events',
+          key: `GET:/api/events${query}`,
+          ttlMs: API_CACHE_TTLS_MS.events,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token) {
+            headers.Authorization = `Bearer ${token}`;
+          }
+          const res = await apiFetch(`/api/events${query}`, { headers });
+          const json = await handleResponse<EventRecord[]>(res);
+          return json.data || [];
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -1126,13 +1500,25 @@ export const eventsApi = {
   /**
    * Fetch events joined by the authenticated runner
    */
-  async getMyEvents(token: string): Promise<EventRecord[]> {
+  async getMyEvents(token: string, options?: CacheReadOptions): Promise<EventRecord[]> {
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      const res = await apiFetch('/api/events/my', {
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      });
-      const json = await handleResponse<EventRecord[]>(res);
-      return json.data || [];
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'events',
+          key: 'GET:/api/events/my',
+          ttlMs: API_CACHE_TTLS_MS.events,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const res = await apiFetch('/api/events/my', {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          });
+          const json = await handleResponse<EventRecord[]>(res);
+          return json.data || [];
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -1141,15 +1527,30 @@ export const eventsApi = {
   /**
    * Fetch completed events with winners and user placement
    */
-  async getCompletedEvents(token?: string | null): Promise<EventRecord[]> {
+  async getCompletedEvents(
+    token?: string | null,
+    options?: CacheReadOptions
+  ): Promise<EventRecord[]> {
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const res = await apiFetch('/api/events/completed', { headers });
-      const json = await handleResponse<EventRecord[]>(res);
-      return json.data || [];
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'events',
+          key: 'GET:/api/events/completed',
+          ttlMs: API_CACHE_TTLS_MS.events,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token) {
+            headers.Authorization = `Bearer ${token}`;
+          }
+          const res = await apiFetch('/api/events/completed', { headers });
+          const json = await handleResponse<EventRecord[]>(res);
+          return json.data || [];
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -1198,7 +1599,9 @@ export const eventsApi = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
-      return await handleResponse(res);
+      const json = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['events', 'notifications']);
+      return json;
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -1213,7 +1616,9 @@ export const eventsApi = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
-      return await handleResponse(res);
+      const json = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['events', 'notifications']);
+      return json;
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -1267,34 +1672,62 @@ export interface PointsHistoryResponse extends PointsSummary {
 }
 
 export const pointsApi = {
-  async getBalance(token: string): Promise<PointsSummary> {
+  async getBalance(token: string, options?: CacheReadOptions): Promise<PointsSummary> {
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      const res = await apiFetch('/api/points', {
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      });
-      const json: any = await handleResponse(res);
-      return {
-        balance: json.balance ?? 0,
-        totalEarned: json.totalEarned ?? 0,
-        totalAdjusted: json.totalAdjusted ?? 0,
-      };
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'points',
+          key: 'GET:/api/points',
+          ttlMs: API_CACHE_TTLS_MS.points,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const res = await apiFetch('/api/points', {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          });
+          const json: any = await handleResponse(res);
+          return {
+            balance: json.balance ?? 0,
+            totalEarned: json.totalEarned ?? 0,
+            totalAdjusted: json.totalAdjusted ?? 0,
+          };
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
   },
 
-  async getHistory(token: string, limit = 100): Promise<PointsHistoryResponse> {
+  async getHistory(
+    token: string,
+    limit = 100,
+    options?: CacheReadOptions
+  ): Promise<PointsHistoryResponse> {
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      const res = await apiFetch(`/api/points/history?limit=${limit}`, {
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      });
-      const json: any = await handleResponse(res);
-      return {
-        balance: json.balance ?? 0,
-        totalEarned: json.totalEarned ?? 0,
-        totalAdjusted: json.totalAdjusted ?? 0,
-        transactions: json.transactions || [],
-      };
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'points',
+          key: `GET:/api/points/history?limit=${limit}`,
+          ttlMs: API_CACHE_TTLS_MS.points,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const res = await apiFetch(`/api/points/history?limit=${limit}`, {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          });
+          const json: any = await handleResponse(res);
+          return {
+            balance: json.balance ?? 0,
+            totalEarned: json.totalEarned ?? 0,
+            totalAdjusted: json.totalAdjusted ?? 0,
+            transactions: json.transactions || [],
+          };
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -1313,13 +1746,25 @@ export interface StreakSnapshotData {
 }
 
 export const streakApi = {
-  async getStreak(token: string): Promise<StreakSnapshotData> {
+  async getStreak(token: string, options?: CacheReadOptions): Promise<StreakSnapshotData> {
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      const res = await apiFetch('/api/streak', {
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      });
-      const json: any = await handleResponse(res);
-      return json.streak;
+      return await sharedApiCache.getOrFetch(
+        {
+          namespace: 'streak',
+          key: 'GET:/api/streak',
+          ttlMs: API_CACHE_TTLS_MS.streak,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const res = await apiFetch('/api/streak', {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          });
+          const json: any = await handleResponse(res);
+          return json.streak;
+        }
+      );
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -1343,30 +1788,56 @@ export interface NotificationsResponse {
 }
 
 export const notificationsApi = {
-  async getNotifications(token: string): Promise<NotificationsResponse> {
+  async getNotifications(
+    token: string,
+    options?: CacheReadOptions
+  ): Promise<NotificationsResponse> {
+    const scopeKey = buildAuthScopeKey(token);
     try {
-      const res = await apiFetch('/api/notifications', {
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      });
-      const json: any = await handleResponse(res);
-      return {
-        unreadCount: json.unreadCount ?? 0,
-        notifications: json.notifications || [],
-      };
+      const response = await sharedApiCache.getOrFetch(
+        {
+          namespace: 'notifications',
+          key: 'GET:/api/notifications',
+          ttlMs: API_CACHE_TTLS_MS.notifications,
+          scopeKey,
+          forceRefresh: options?.forceRefresh,
+        },
+        async () => {
+          const res = await apiFetch('/api/notifications', {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          });
+          const json: any = await handleResponse(res);
+          return {
+            unreadCount: json.unreadCount ?? 0,
+            notifications: json.notifications || [],
+          };
+        }
+      );
+      return applyPendingNotificationReads(response, scopeKey);
     } catch (err: any) {
       throw formatNetworkError(err);
     }
   },
 
   async markRead(token: string, notificationId: string): Promise<{ unreadCount: number }> {
+    const scopeKey = buildAuthScopeKey(token);
+    const generationAtStart = sharedApiCache.getStats().globalGeneration;
+    addPendingNotificationRead(scopeKey, notificationId);
     try {
       const res = await apiFetch(`/api/notifications/${notificationId}/read`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
       const json: any = await handleResponse(res);
+      if (sharedApiCache.getStats().globalGeneration === generationAtStart) {
+        removePendingNotificationRead(scopeKey, notificationId);
+        sharedApiCache.invalidateNamespaces(['notifications']);
+      }
       return { unreadCount: json.unreadCount ?? 0 };
     } catch (err: any) {
+      if (sharedApiCache.getStats().globalGeneration === generationAtStart) {
+        removePendingNotificationRead(scopeKey, notificationId);
+      }
       throw formatNetworkError(err);
     }
   },
@@ -1378,6 +1849,7 @@ export const notificationsApi = {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
       const json: any = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['notifications']);
       return { unreadCount: json.unreadCount ?? 0 };
     } catch (err: any) {
       throw formatNetworkError(err);
@@ -1480,6 +1952,7 @@ export const adminApi = {
         body: JSON.stringify(payload),
       });
       const json: any = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['events', 'notifications']);
       return json.event;
     } catch (err: any) {
       throw formatNetworkError(err);
@@ -1494,6 +1967,7 @@ export const adminApi = {
         body: JSON.stringify(payload),
       });
       const json: any = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['events', 'notifications']);
       return json.event;
     } catch (err: any) {
       throw formatNetworkError(err);
@@ -1507,6 +1981,7 @@ export const adminApi = {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
       const json: any = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['events', 'notifications']);
       return json.event;
     } catch (err: any) {
       throw formatNetworkError(err);
@@ -1520,6 +1995,7 @@ export const adminApi = {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
       const json: any = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['events', 'notifications']);
       return json.event;
     } catch (err: any) {
       throw formatNetworkError(err);
@@ -1533,6 +2009,7 @@ export const adminApi = {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
       const json: any = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['events', 'notifications']);
       return json.event;
     } catch (err: any) {
       throw formatNetworkError(err);
@@ -1546,6 +2023,7 @@ export const adminApi = {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
       const json: any = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['events', 'notifications']);
       return json.event;
     } catch (err: any) {
       throw formatNetworkError(err);
@@ -1559,6 +2037,7 @@ export const adminApi = {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
       await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['events', 'notifications']);
     } catch (err: any) {
       throw formatNetworkError(err);
     }
@@ -1612,6 +2091,7 @@ export const adminApi = {
         body: JSON.stringify(payload),
       });
       const json: any = await handleResponse(res);
+      sharedApiCache.invalidateNamespaces(['points', 'notifications']);
       return { balance: json.balance ?? 0 };
     } catch (err: any) {
       throw formatNetworkError(err);
@@ -1639,7 +2119,7 @@ export const aiApi = {
   async sendMessage(
     token: string,
     payload: { message: string; history?: AiChatApiHistoryTurn[] },
-    timeoutMs = 30000
+    timeoutMs = 50000
   ): Promise<AiChatApiResponse> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);

@@ -381,7 +381,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
           zoomEnabled={!compact}
           pitchEnabled={false}
           loadingEnabled={true}
-          loadingBackgroundColor="#070B1B"
+          loadingBackgroundColor="#050708"
           loadingIndicatorColor={colors.primary}
         >
           {/* Shared Battlefield Non-Overlapping Organic Polygons + Avatar Markers */}
@@ -515,7 +515,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                               styles.polygonAnchorDot,
                               {
                                 backgroundColor: theme.strokeColor,
-                                borderColor: isSelected ? '#FFFFFF' : '#070B1B',
+                                borderColor: isSelected ? '#FFFFFF' : '#050708',
                               },
                             ]}
                           />
@@ -707,7 +707,7 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
     position: 'relative',
-    backgroundColor: '#070B1B',
+    backgroundColor: '#050708',
   },
   loadingOverlay: {
     ...StyleSheet.absoluteFill,
@@ -786,7 +786,7 @@ const styles = StyleSheet.create({
     minWidth: 17,
     height: 17,
     borderRadius: 8.5,
-    backgroundColor: '#070B1B',
+    backgroundColor: '#050708',
     borderWidth: 1.5,
     justifyContent: 'center',
     alignItems: 'center',

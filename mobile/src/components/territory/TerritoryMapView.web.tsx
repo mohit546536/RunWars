@@ -119,7 +119,7 @@ function buildTerritoryMarkerHtml(params: {
           : ''
       } />`
     : `<span class="rw-avatar-initials" style="color:${
-        isMine ? '#27E8FF' : strokeColor
+        isMine ? '#5FF218' : strokeColor
       };">${initials}</span>`;
 
   const areaPillText = areaLabel ? ` • ${escapeHtml(areaLabel)}` : '';
@@ -267,7 +267,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
           .runwars-territory-leaflet.leaflet-container {
             width: 100% !important;
             height: 100% !important;
-            background: #070B1B !important;
+            background: #050708 !important;
             font-family: inherit !important;
             z-index: 1 !important;
             isolation: isolate;
@@ -287,7 +287,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
             border-top-left-radius: 6px !important;
           }
           .runwars-territory-leaflet .leaflet-control-attribution a {
-            color: #27E8FF !important;
+            color: #5FF218 !important;
           }
           .rw-territory-marker-root {
             background: transparent !important;
@@ -321,7 +321,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
           .rw-avatar-ring {
             position: relative;
             border-radius: 999px;
-            border: 3px solid #27E8FF;
+            border: 3px solid #5FF218;
             background: #0B1228;
             display: flex;
             align-items: center;
@@ -346,8 +346,8 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
             min-width: 18px;
             height: 18px;
             border-radius: 9px;
-            background: #070B1B;
-            border: 1.5px solid #27E8FF;
+            background: #050708;
+            border: 1.5px solid #5FF218;
             font-size: 9px;
             font-weight: 900;
             display: flex;
@@ -794,7 +794,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
               [layout.polygonAnchor.latitude, layout.polygonAnchor.longitude],
               {
                 radius: 5.5,
-                color: isSelected ? '#FFFFFF' : '#070B1B',
+                color: isSelected ? '#FFFFFF' : '#050708',
                 weight: 2,
                 fillColor: theme.strokeColor,
                 fillOpacity: 1,
@@ -870,7 +870,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
             bottom: 0,
             width: '100%',
             height: '100%',
-            backgroundColor: '#070B1B',
+            backgroundColor: '#050708',
             zIndex: 1,
             isolation: 'isolate',
           }}

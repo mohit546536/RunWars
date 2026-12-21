@@ -59,7 +59,7 @@ export const TopGamificationBar: React.FC<TopGamificationBarProps> = ({
         <Ionicons
           name={unreadCount > 0 ? 'notifications' : 'notifications-outline'}
           size={19}
-          color={unreadCount > 0 ? colors.gold : colors.textPrimary}
+          color={unreadCount > 0 ? colors.neonGreen : colors.textPrimary}
         />
         {unreadCount > 0 && (
           <View style={styles.unreadBadge}>
@@ -93,16 +93,16 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   streakPill: {
-    backgroundColor: 'rgba(255, 118, 64, 0.14)',
-    borderColor: 'rgba(255, 118, 64, 0.45)',
+    backgroundColor: 'rgba(255, 138, 76, 0.12)',
+    borderColor: 'rgba(255, 138, 76, 0.4)',
   },
   streakPillActive: {
-    backgroundColor: 'rgba(255, 118, 64, 0.22)',
+    backgroundColor: 'rgba(255, 138, 76, 0.2)',
     borderColor: '#FF8A4C',
   },
   pointsPill: {
-    backgroundColor: 'rgba(255, 212, 71, 0.14)',
-    borderColor: 'rgba(255, 212, 71, 0.45)',
+    backgroundColor: 'rgba(95, 242, 24, 0.10)',
+    borderColor: 'rgba(95, 242, 24, 0.36)',
   },
   emojiIcon: {
     fontSize: 15,
@@ -130,7 +130,7 @@ const styles = StyleSheet.create({
     minWidth: 18,
     height: 18,
     borderRadius: 9,
-    backgroundColor: colors.pink,
+    backgroundColor: colors.neonGreen,
     paddingHorizontal: 4,
     alignItems: 'center',
     justifyContent: 'center',
@@ -140,6 +140,6 @@ const styles = StyleSheet.create({
   unreadBadgeText: {
     fontSize: 9.5,
     fontWeight: '900',
-    color: '#FFFFFF',
+    color: '#050708',
   },
 });

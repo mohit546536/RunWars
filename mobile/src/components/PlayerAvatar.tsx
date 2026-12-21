@@ -8,7 +8,7 @@ import {
   isUploadedImageAvatar,
 } from '../utils/avatars';
 
-export type AvatarGlowTone = 'cyan' | 'gold' | 'purple' | 'pink' | 'silver' | 'bronze' | 'blue';
+export type AvatarGlowTone = 'green' | 'cyan' | 'gold' | 'purple' | 'pink' | 'silver' | 'bronze' | 'blue';
 
 interface PlayerAvatarProps {
   name?: string;
@@ -25,13 +25,14 @@ interface PlayerAvatarProps {
 }
 
 const TONE_MAP: Record<AvatarGlowTone, { ring: string; bg: string; text: string }> = {
-  cyan: { ring: colors.neonCyan, bg: '#102A45', text: colors.neonCyan },
-  gold: { ring: colors.gold, bg: '#262134', text: colors.gold },
-  purple: { ring: colors.purple, bg: '#24184E', text: '#E9D5FF' },
-  pink: { ring: colors.pink, bg: '#321632', text: '#FDA4AF' },
-  silver: { ring: '#CBD5E1', bg: '#1B2547', text: '#E2E8F0' },
-  bronze: { ring: '#FB923C', bg: '#2A1D32', text: '#FDBA74' },
-  blue: { ring: colors.electricBlue, bg: '#132550', text: '#93C5FD' },
+  green: { ring: colors.neonGreen, bg: '#10210D', text: colors.neonGreen },
+  cyan: { ring: colors.neonCyan, bg: '#0E2429', text: colors.neonCyan },
+  gold: { ring: colors.gold, bg: '#221E12', text: colors.gold },
+  purple: { ring: colors.purple, bg: '#1B152A', text: '#E9D5FF' },
+  pink: { ring: colors.pink, bg: '#27141C', text: '#FDA4AF' },
+  silver: { ring: '#CBD5E1', bg: '#181E20', text: '#E2E8F0' },
+  bronze: { ring: '#FB923C', bg: '#261A13', text: '#FDBA74' },
+  blue: { ring: colors.electricBlue, bg: '#101D2E', text: '#93C5FD' },
 };
 
 export function getInitialsFromName(name?: string): string {
@@ -139,7 +140,7 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
             style={[
               styles.badgeText,
               {
-                color: badgeTextColor || '#070B1B',
+                color: badgeTextColor || '#050708',
                 fontSize: Math.max(10, Math.round(badgeSize * 0.5)),
               },
             ]}
@@ -186,7 +187,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 2,
-    borderColor: '#070B1B',
+    borderColor: '#050708',
   },
   badgeText: {
     fontWeight: '900',

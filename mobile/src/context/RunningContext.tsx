@@ -1,6 +1,18 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
 import * as Location from 'expo-location';
-import { GpsCoordinate, validateGpsPoint, estimateCalories, calculatePace, GPS_CONFIG } from '../utils/location';
+import {
+  GpsCoordinate,
+  GpsDiagnostics,
+  GpsPermissionAccuracyLevel,
+  GpsTrackingState,
+  GpsTrackingStatus,
+  createInitialGpsDiagnostics,
+  createInitialGpsTrackingState,
+  estimateCalories,
+  calculatePace,
+  evaluatePermissionPrecision,
+  processGpsUpdate,
+} from '../utils/location';
 import { activitiesApi, territoryApi } from '../services/api';
 import { useAuth } from './AuthContext';
 
@@ -27,8 +39,10 @@ interface RunningContextType {
   distanceKm: number;
   routeCoordinates: GpsCoordinate[];
   currentLocation: GpsCoordinate | null;
-  gpsStatus: 'standby' | 'searching' | 'locked' | 'paused' | 'error';
+  gpsStatus: GpsTrackingStatus;
   gpsError: string | null;
+  gpsDiagnostics: GpsDiagnostics;
+  locationAccuracyLevel: GpsPermissionAccuracyLevel;
   isSaving: boolean;
   finishTrigger: number;
   startRun: () => Promise<boolean>;
@@ -54,15 +68,20 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
   const [finishTrigger, setFinishTrigger] = useState(0);
 
   // GPS State
-  const [gpsStatus, setGpsStatus] = useState<'standby' | 'searching' | 'locked' | 'paused' | 'error'>('standby');
+  const [gpsStatus, setGpsStatus] = useState<GpsTrackingStatus>('standby');
   const [currentLocation, setCurrentLocation] = useState<GpsCoordinate | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsDiagnostics, setGpsDiagnostics] = useState<GpsDiagnostics>(() =>
+    createInitialGpsDiagnostics('standby')
+  );
+  const [locationAccuracyLevel, setLocationAccuracyLevel] =
+    useState<GpsPermissionAccuracyLevel>('unknown');
 
   // Mutable refs for timers and asynchronous listeners
   const isRunningRef = useRef(isRunning);
   const isPausedRef = useRef(isPaused);
   const isSavingRef = useRef(false);
-  const lastPointRef = useRef<GpsCoordinate | null>(null);
+  const trackingStateRef = useRef<GpsTrackingState>(createInitialGpsTrackingState('standby'));
   const locationSubRef = useRef<Location.LocationSubscription | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -118,6 +137,14 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
       stopGpsTracking();
       setGpsStatus('searching');
       setGpsError(null);
+      trackingStateRef.current = {
+        ...trackingStateRef.current,
+        diagnostics: {
+          ...trackingStateRef.current.diagnostics,
+          gpsStatus: 'searching',
+        },
+      };
+      setGpsDiagnostics(trackingStateRef.current.diagnostics);
 
       const sub = await Location.watchPositionAsync(
         {
@@ -142,62 +169,125 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
 
           setCurrentLocation(newPoint);
 
-          const result = validateGpsPoint(newPoint, lastPointRef.current);
-          if (!result.isValid) {
-            if (loc.coords.accuracy && loc.coords.accuracy > GPS_CONFIG.MAX_ACCURACY_METERS) {
-              setGpsStatus('searching');
-            }
-            return;
+          const outcome = processGpsUpdate(newPoint, trackingStateRef.current);
+          trackingStateRef.current = outcome.nextState;
+
+          setGpsStatus(outcome.nextStatus);
+          setGpsError(outcome.errorMessage);
+          setGpsDiagnostics(outcome.nextState.diagnostics);
+
+          if (outcome.addedDistanceKm > 0) {
+            setDistanceKm(outcome.nextState.totalDistanceKm);
           }
 
-          setGpsStatus('locked');
-          setGpsError(null);
-
-          if (!result.isStationary && result.distanceKm > 0) {
-            setDistanceKm((prev) => prev + result.distanceKm);
+          if (outcome.addToRoute) {
+            setRouteCoordinates((prev) => [...prev, newPoint]);
           }
 
-          setRouteCoordinates((prev) => [...prev, newPoint]);
-          lastPointRef.current = newPoint;
+          console.log('[RunWars GPS]', {
+            status: outcome.nextStatus,
+            received: outcome.nextState.diagnostics.receivedPoints,
+            accepted: outcome.accepted,
+            stationary: outcome.isStationary,
+            accuracyM:
+              outcome.nextState.diagnostics.currentAccuracyMeters !== null
+                ? Number(outcome.nextState.diagnostics.currentAccuracyMeters.toFixed(1))
+                : null,
+            segmentM: Number((outcome.addedDistanceKm * 1000).toFixed(2)),
+            totalM: Number((outcome.nextState.totalDistanceKm * 1000).toFixed(2)),
+            reason: outcome.reason,
+          });
+        },
+        (errorMsg) => {
+          const message = errorMsg || 'GPS tracking error occurred. Check location services.';
+          console.warn('[RunningContext] watchPositionAsync error:', message);
+          setGpsStatus('error');
+          setGpsError(message);
+          trackingStateRef.current = {
+            ...trackingStateRef.current,
+            diagnostics: {
+              ...trackingStateRef.current.diagnostics,
+              rejectedPoints: trackingStateRef.current.diagnostics.rejectedPoints + 1,
+              lastRejectedReason: message,
+              gpsStatus: 'error',
+            },
+          };
+          setGpsDiagnostics(trackingStateRef.current.diagnostics);
         }
       );
 
       locationSubRef.current = sub;
       return true;
     } catch (err: any) {
-      console.error('[RunningContext] Failed to start GPS tracking:', err);
+      const message = err?.message || 'Could not start GPS tracking.';
+      console.error('[RunningContext] Failed to start GPS tracking:', message);
       setGpsStatus('error');
-      setGpsError(err.message || 'Could not start GPS tracking.');
+      setGpsError(message);
+      trackingStateRef.current = {
+        ...trackingStateRef.current,
+        diagnostics: {
+          ...trackingStateRef.current.diagnostics,
+          lastRejectedReason: message,
+          gpsStatus: 'error',
+        },
+      };
+      setGpsDiagnostics(trackingStateRef.current.diagnostics);
       return false;
     }
   };
 
   /**
-   * Start Run: resets metrics and starts GPS & timer
+   * Start Run: verifies precise foreground GPS permission, starts GPS listener,
+   * and activates the running state machine only once tracking succeeds.
    */
   const startRun = async (): Promise<boolean> => {
-    let { status } = await Location.getForegroundPermissionsAsync();
-    if (status !== 'granted') {
-      const req = await Location.requestForegroundPermissionsAsync();
-      status = req.status;
+    let permission = await Location.getForegroundPermissionsAsync();
+    if (permission.status !== 'granted') {
+      permission = await Location.requestForegroundPermissionsAsync();
     }
 
-    if (status !== 'granted') {
-      setGpsError('Location permission required.');
+    let precision = evaluatePermissionPrecision(permission);
+    if (!precision.granted) {
+      setLocationAccuracyLevel('none');
+      setGpsStatus('error');
+      setGpsError('Location permission required for real GPS distance tracking.');
       return false;
     }
 
-    // Reset session metrics
+    // Android 12+ allows Approximate location under status === "granted"
+    if (!precision.precise) {
+      permission = await Location.requestForegroundPermissionsAsync();
+      precision = evaluatePermissionPrecision(permission);
+    }
+
+    if (!precision.granted) {
+      setLocationAccuracyLevel('none');
+      setGpsStatus('error');
+      setGpsError('Location permission required for real GPS distance tracking.');
+      return false;
+    }
+
+    if (!precision.precise) {
+      setLocationAccuracyLevel(precision.accuracyLevel);
+      setGpsStatus('error');
+      setGpsError(
+        'Approximate location only. Enable Precise Location in App Settings (Permissions → Location → Use precise location) before starting a run.'
+      );
+      return false;
+    }
+
+    setLocationAccuracyLevel('fine');
+
+    // Reset session metrics & diagnostics
     setElapsedSeconds(0);
     setDistanceKm(0);
     setRouteCoordinates([]);
-    lastPointRef.current = null;
-    setIsRunning(true);
-    setIsPaused(false);
-    isRunningRef.current = true;
-    isPausedRef.current = false;
+    const initialTrackingState = createInitialGpsTrackingState('searching');
+    trackingStateRef.current = initialTrackingState;
+    setGpsDiagnostics(initialTrackingState.diagnostics);
+    setGpsError(null);
 
-    // Fetch initial location point
+    // Fetch initial location point for map centering only (not used as distance anchor)
     try {
       const initial = await Location.getLastKnownPositionAsync();
       if (initial) {
@@ -211,11 +301,26 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
           timestamp: initial.timestamp,
         });
       }
-    } catch (e) {
+    } catch {
       // Non-fatal
     }
 
-    return await startGpsTracking();
+    // Allow immediate watch callbacks while keeping React isRunning false until startup succeeds
+    isRunningRef.current = true;
+    isPausedRef.current = false;
+
+    const trackingStarted = await startGpsTracking();
+    if (!trackingStarted) {
+      isRunningRef.current = false;
+      isPausedRef.current = false;
+      setIsRunning(false);
+      setIsPaused(false);
+      return false;
+    }
+
+    setIsRunning(true);
+    setIsPaused(false);
+    return true;
   };
 
   /**
@@ -225,17 +330,38 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
     setIsPaused(true);
     isPausedRef.current = true;
     setGpsStatus('paused');
+    trackingStateRef.current = {
+      ...trackingStateRef.current,
+      diagnostics: {
+        ...trackingStateRef.current.diagnostics,
+        gpsStatus: 'paused',
+      },
+    };
+    setGpsDiagnostics(trackingStateRef.current.diagnostics);
     stopGpsTracking();
   };
 
   /**
-   * Resume Run: resets displacement anchor and resumes tracking & timer
+   * Resume Run: clears movement anchor (prevents jump distance during pause) and resumes tracking
    */
   const resumeRun = async () => {
-    setIsPaused(false);
+    const prevAnchor = trackingStateRef.current.lastAcceptedPoint;
     isPausedRef.current = false;
-    lastPointRef.current = null;
-    await startGpsTracking();
+    trackingStateRef.current = {
+      ...trackingStateRef.current,
+      lastAcceptedPoint: null,
+    };
+    const started = await startGpsTracking();
+    if (!started) {
+      isPausedRef.current = true;
+      setIsPaused(true);
+      trackingStateRef.current = {
+        ...trackingStateRef.current,
+        lastAcceptedPoint: prevAnchor,
+      };
+      return;
+    }
+    setIsPaused(false);
   };
 
   /**
@@ -254,7 +380,9 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
     setElapsedSeconds(0);
     setDistanceKm(0);
     setRouteCoordinates([]);
-    lastPointRef.current = null;
+    const resetState = createInitialGpsTrackingState('standby');
+    trackingStateRef.current = resetState;
+    setGpsDiagnostics(resetState.diagnostics);
     setGpsStatus('standby');
     setGpsError(null);
     setIsSaving(false);
@@ -288,7 +416,8 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
 
     // Check if session is too short
-    if (distanceKm < 0.05 && elapsedSeconds < 10) {
+    const recordedDistanceKm = trackingStateRef.current.totalDistanceKm;
+    if (recordedDistanceKm < 0.05 && elapsedSeconds < 10) {
       return { success: false, isShortRun: true };
     }
 
@@ -300,7 +429,7 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
     setIsSaving(true);
 
     try {
-      const finalDistance = Number(distanceKm.toFixed(2));
+      const finalDistance = Number(recordedDistanceKm.toFixed(2));
       const finalDuration = elapsedSeconds;
       const calories = estimateCalories(finalDistance);
       const avgPace = calculatePace(finalDistance, finalDuration);
@@ -372,8 +501,11 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
       setElapsedSeconds(0);
       setDistanceKm(0);
       setRouteCoordinates([]);
-      lastPointRef.current = null;
+      const resetState = createInitialGpsTrackingState('standby');
+      trackingStateRef.current = resetState;
+      setGpsDiagnostics(resetState.diagnostics);
       setGpsStatus('standby');
+      setGpsError(null);
 
       // 4. Trigger home refresh
       setFinishTrigger((prev) => prev + 1);
@@ -399,6 +531,8 @@ export const RunningProvider: React.FC<{ children: ReactNode }> = ({ children })
         currentLocation,
         gpsStatus,
         gpsError,
+        gpsDiagnostics,
+        locationAccuracyLevel,
         isSaving,
         finishTrigger,
         startRun,

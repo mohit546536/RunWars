@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { colors, shadows } from '../theme/colors';
 
-type NeonAccent = 'cyan' | 'blue' | 'purple' | 'gold' | 'pink';
+type NeonAccent = 'green' | 'cyan' | 'blue' | 'purple' | 'gold' | 'pink';
 
 interface NeonButtonProps {
   title: string;
@@ -33,39 +33,46 @@ const ACCENT_MAP: Record<
   NeonAccent,
   { bg: string; glow: string; border: string; ring: string; text: string }
 > = {
+  green: {
+    bg: colors.neonGreen,
+    glow: colors.neonGreen,
+    border: '#B9FF7D',
+    ring: 'rgba(95, 242, 24, 0.24)',
+    text: '#050708',
+  },
   cyan: {
     bg: colors.neonCyan,
     glow: colors.neonCyan,
     border: '#99F6FF',
-    ring: 'rgba(39, 232, 255, 0.28)',
-    text: '#070B1B',
+    ring: 'rgba(39, 232, 255, 0.24)',
+    text: '#050708',
   },
   blue: {
     bg: colors.electricBlue,
     glow: colors.electricBlue,
     border: '#93C5FD',
-    ring: 'rgba(57, 140, 255, 0.28)',
+    ring: 'rgba(57, 140, 255, 0.24)',
     text: '#FFFFFF',
   },
   purple: {
     bg: colors.purple,
     glow: colors.purple,
     border: '#D8B4FE',
-    ring: 'rgba(167, 107, 255, 0.28)',
+    ring: 'rgba(167, 107, 255, 0.24)',
     text: '#FFFFFF',
   },
   gold: {
     bg: colors.gold,
     glow: colors.gold,
     border: '#FEF08A',
-    ring: 'rgba(255, 212, 71, 0.28)',
-    text: '#070B1B',
+    ring: 'rgba(255, 212, 71, 0.24)',
+    text: '#050708',
   },
   pink: {
     bg: colors.pink,
     glow: colors.pink,
     border: '#FDA4AF',
-    ring: 'rgba(255, 84, 126, 0.28)',
+    ring: 'rgba(255, 84, 126, 0.24)',
     text: '#FFFFFF',
   },
 };
@@ -73,7 +80,7 @@ const ACCENT_MAP: Record<
 export const NeonButton: React.FC<NeonButtonProps> = ({
   title,
   onPress,
-  accent = 'cyan',
+  accent = 'green',
   shape = 'pill',
   size = 92,
   subtitle,

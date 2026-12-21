@@ -64,7 +64,7 @@ const CurvedBottomTabBar: React.FC<BottomTabBarProps> = ({ state, navigation }) 
       {/* Solid dark navy base below the arc chord drop */}
       <View style={[styles.tabBarBaseFill, { top: arcDrop + 2 }]} pointerEvents="none" />
 
-      {/* Curved glowing cyan top arc */}
+      {/* Curved glowing neon green top arc */}
       <View style={[styles.arcClipWrap, { height: arcDrop + 4 }]} pointerEvents="none">
         <View
           style={[
@@ -120,14 +120,14 @@ const CurvedBottomTabBar: React.FC<BottomTabBarProps> = ({ state, navigation }) 
                   <Ionicons
                     name={isFocused ? cfg.activeIcon : cfg.inactiveIcon}
                     size={17}
-                    color={isFocused ? '#070B1B' : colors.tabBarInactive}
+                    color={isFocused ? '#050708' : colors.tabBarInactive}
                   />
                 </View>
               </View>
               <Text
                 style={[
                   styles.tabLabel,
-                  { color: isFocused ? colors.neonCyan : colors.tabBarInactive },
+                  { color: isFocused ? colors.neonGreen : colors.tabBarInactive },
                 ]}
                 numberOfLines={1}
                 allowFontScaling={false}
@@ -190,8 +190,8 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 2,
     backgroundColor: colors.tabBarBg,
-    borderWidth: 1.75,
-    borderColor: 'rgba(39, 232, 255, 0.8)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(95, 242, 24, 0.58)',
   },
   tabRow: {
     flexDirection: 'row',
@@ -214,7 +214,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   haloCircleActive: {
-    backgroundColor: 'rgba(39, 232, 255, 0.24)',
+    backgroundColor: 'rgba(95, 242, 24, 0.18)',
   },
   iconCircle: {
     width: 34,
@@ -225,7 +225,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   iconCircleActive: {
-    backgroundColor: colors.neonCyan,
+    backgroundColor: colors.neonGreen,
+    shadowColor: colors.neonGreen,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.72,
+    shadowRadius: 10,
+    elevation: 6,
   },
   tabLabel: {
     fontSize: 9.5,

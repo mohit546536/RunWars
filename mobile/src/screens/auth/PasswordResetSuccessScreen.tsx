@@ -64,7 +64,7 @@ export const PasswordResetSuccessScreen: React.FC<Props> = ({ navigation }) => {
               variant="primary"
               size="lg"
               style={styles.actionBtn}
-              rightIcon={<Ionicons name="arrow-forward" size={18} color="#FFFFFF" />}
+              rightIcon={<Ionicons name="arrow-forward" size={18} color={colors.textInverse} />}
             />
           </View>
         </View>
@@ -76,7 +76,7 @@ export const PasswordResetSuccessScreen: React.FC<Props> = ({ navigation }) => {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#070A0F',
+    backgroundColor: colors.background,
   },
   scrollContent: {
     flexGrow: 1,
@@ -98,27 +98,28 @@ const styles = StyleSheet.create({
     width: 52,
     height: 52,
     borderRadius: 14,
-    backgroundColor: '#111622',
-    borderWidth: 1,
-    borderColor: '#00FF87',
+    backgroundColor: colors.surface,
+    borderWidth: 1.5,
+    borderColor: colors.neonGreen,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 8,
-    ...shadows.glowGreen,
+    ...shadows.greenGlow,
   },
   appName: {
     fontSize: 24,
     fontWeight: '900',
+    fontStyle: 'italic',
     color: '#FFFFFF',
     letterSpacing: -0.5,
   },
   card: {
     width: '100%',
-    backgroundColor: '#111622',
-    borderRadius: 20,
+    backgroundColor: colors.backgroundElevated,
+    borderRadius: 24,
     padding: 24,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: colors.surfaceBorder,
     alignItems: 'center',
     ...shadows.card,
   },
@@ -126,9 +127,9 @@ const styles = StyleSheet.create({
     width: 68,
     height: 68,
     borderRadius: 34,
-    backgroundColor: '#0D1A18',
+    backgroundColor: colors.neonGreenMuted,
     borderWidth: 2,
-    borderColor: '#00FF87',
+    borderColor: colors.neonGreen,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 16,
@@ -151,11 +152,11 @@ const styles = StyleSheet.create({
   securityBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#0B0F17',
+    backgroundColor: colors.surface,
     borderRadius: 12,
     padding: 12,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: colors.surfaceBorder,
     marginBottom: 20,
     width: '100%',
   },

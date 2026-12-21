@@ -2,7 +2,7 @@ import React from 'react';
 import { View, Text, StyleSheet, StyleProp, ViewStyle } from 'react-native';
 import { colors } from '../theme/colors';
 
-type CircleTone = 'gold' | 'cyan' | 'pink' | 'purple' | 'blue';
+type CircleTone = 'green' | 'gold' | 'cyan' | 'pink' | 'purple' | 'blue';
 
 interface StatCircleProps {
   value: string;
@@ -15,8 +15,9 @@ interface StatCircleProps {
 }
 
 const CIRCLE_PALETTE: Record<CircleTone, { color: string; bg: string }> = {
+  green: { color: colors.neonGreen, bg: 'rgba(95, 242, 24, 0.12)' },
   gold: { color: colors.gold, bg: 'rgba(255, 212, 71, 0.08)' },
-  cyan: { color: colors.neonCyan, bg: 'rgba(39, 232, 255, 0.14)' },
+  cyan: { color: colors.neonCyan, bg: 'rgba(39, 232, 255, 0.12)' },
   pink: { color: colors.pink, bg: 'rgba(255, 84, 126, 0.10)' },
   purple: { color: colors.purple, bg: 'rgba(167, 107, 255, 0.10)' },
   blue: { color: colors.electricBlue, bg: 'rgba(57, 140, 255, 0.10)' },
@@ -26,7 +27,7 @@ export const StatCircle: React.FC<StatCircleProps> = ({
   value,
   label,
   sublabel,
-  tone = 'cyan',
+  tone = 'green',
   filled = false,
   size = 86,
   style,
@@ -53,7 +54,7 @@ export const StatCircle: React.FC<StatCircleProps> = ({
         style={[
           styles.value,
           {
-            color: filled ? '#070B1B' : '#FFFFFF',
+            color: filled ? '#050708' : '#FFFFFF',
             fontSize: size >= 96 ? 21 : 17,
           },
         ]}
@@ -65,7 +66,7 @@ export const StatCircle: React.FC<StatCircleProps> = ({
       <Text
         style={[
           styles.label,
-          { color: filled ? '#070B1B' : colors.textSecondary },
+          { color: filled ? '#050708' : colors.textSecondary },
         ]}
         numberOfLines={1}
       >
@@ -75,7 +76,7 @@ export const StatCircle: React.FC<StatCircleProps> = ({
         <Text
           style={[
             styles.sublabel,
-            { color: filled ? 'rgba(7, 11, 27, 0.78)' : colors.textMuted },
+            { color: filled ? 'rgba(5, 7, 8, 0.78)' : colors.textMuted },
           ]}
           numberOfLines={1}
         >

@@ -8,7 +8,7 @@ import {
 } from 'react-native';
 import { colors, shadows } from '../theme/colors';
 
-type GlowTone = 'none' | 'cyan' | 'blue' | 'purple' | 'gold' | 'pink';
+type GlowTone = 'none' | 'green' | 'cyan' | 'blue' | 'purple' | 'gold' | 'pink';
 
 interface GlowingCardProps {
   children: React.ReactNode;
@@ -22,24 +22,28 @@ const GLOW_STYLES: Record<GlowTone, ViewStyle> = {
     borderColor: colors.surfaceBorder,
     ...shadows.card,
   },
+  green: {
+    borderColor: 'rgba(95, 242, 24, 0.46)',
+    ...shadows.greenGlow,
+  },
   cyan: {
-    borderColor: 'rgba(39, 232, 255, 0.52)',
+    borderColor: 'rgba(39, 232, 255, 0.46)',
     ...shadows.cyanGlow,
   },
   blue: {
-    borderColor: 'rgba(57, 140, 255, 0.52)',
+    borderColor: 'rgba(57, 140, 255, 0.46)',
     ...shadows.blueGlow,
   },
   purple: {
-    borderColor: 'rgba(167, 107, 255, 0.55)',
+    borderColor: 'rgba(167, 107, 255, 0.48)',
     ...shadows.purpleGlow,
   },
   gold: {
-    borderColor: 'rgba(255, 212, 71, 0.55)',
+    borderColor: 'rgba(255, 212, 71, 0.48)',
     ...shadows.goldGlow,
   },
   pink: {
-    borderColor: 'rgba(255, 84, 126, 0.55)',
+    borderColor: 'rgba(255, 84, 126, 0.48)',
     ...shadows.pinkGlow,
   },
 };

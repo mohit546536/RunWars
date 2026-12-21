@@ -3,9 +3,6 @@ import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
-  KeyboardAvoidingView,
-  Platform,
   TouchableOpacity,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -16,6 +13,7 @@ import { AuthStackParamList, RootStackParamList } from '../../types/navigation';
 import { colors, shadows } from '../../theme/colors';
 import { InputField } from '../../components/InputField';
 import { Button } from '../../components/Button';
+import { KeyboardAwareScrollView } from '../../components/KeyboardAwareScrollView';
 import { authApi } from '../../services/api';
 
 type Props = CompositeScreenProps<
@@ -45,7 +43,12 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation }) => {
     setApiError('');
 
     try {
-      await authApi.forgotPassword(email.trim().toLowerCase());
+      const res = await authApi.forgotPassword(email.trim().toLowerCase());
+      if (!res.success) {
+        setIsLoading(false);
+        setApiError(res.message || 'Unable to send recovery code. Please try again.');
+        return;
+      }
       setIsLoading(false);
       navigation.navigate('ResetPasswordOtp', {
         email: email.trim().toLowerCase(),
@@ -58,15 +61,7 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.keyboardContainer}
-      >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-        >
+      <KeyboardAwareScrollView contentContainerStyle={styles.scrollContent}>
           <View style={styles.contentWrapper}>
             {/* Top Navigation Row */}
             <View style={styles.topRow}>
@@ -106,7 +101,10 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation }) => {
                 placeholder="runner@runwars.app"
                 keyboardType="email-address"
                 autoCapitalize="none"
+                autoCorrect={false}
+                multiline={false}
                 leftIcon="mail-outline"
+                containerStyle={styles.emailInputContainer}
                 value={email}
                 onChangeText={(text) => {
                   setEmail(text);
@@ -123,7 +121,7 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation }) => {
                 size="lg"
                 loading={isLoading}
                 style={styles.actionBtn}
-                rightIcon={<Ionicons name="arrow-forward" size={18} color="#FFFFFF" />}
+                rightIcon={<Ionicons name="arrow-forward" size={18} color={colors.textInverse} />}
               />
 
               <View style={styles.footerRow}>
@@ -134,8 +132,7 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation }) => {
               </View>
             </View>
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 };
@@ -143,7 +140,7 @@ export const ForgotPasswordScreen: React.FC<Props> = ({ navigation }) => {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#070A0F',
+    backgroundColor: colors.background,
   },
   keyboardContainer: {
     flex: 1,
@@ -171,9 +168,9 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 12,
-    backgroundColor: '#111622',
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: colors.surfaceBorder,
     alignItems: 'center',
     justifyContent: 'center',
     ...shadows.subtle,
@@ -191,11 +188,11 @@ const styles = StyleSheet.create({
   },
   card: {
     width: '100%',
-    backgroundColor: '#111622',
-    borderRadius: 20,
+    backgroundColor: colors.backgroundElevated,
+    borderRadius: 24,
     padding: 24,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: colors.surfaceBorder,
     alignItems: 'center',
     ...shadows.card,
   },
@@ -241,6 +238,9 @@ const styles = StyleSheet.create({
     marginLeft: 8,
     flex: 1,
     fontWeight: '600',
+  },
+  emailInputContainer: {
+    width: '100%',
   },
   actionBtn: {
     marginTop: 6,

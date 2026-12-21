@@ -170,7 +170,7 @@ export const StreakDetailsScreen: React.FC<Props> = ({ navigation }) => {
                       <Text
                         style={[
                           styles.dayNumber,
-                          d.qualified && { color: '#070B1B', fontWeight: '900' },
+                          d.qualified && { color: '#050708', fontWeight: '900' },
                         ]}
                       >
                         {d.dayNum}
@@ -203,7 +203,7 @@ export const StreakDetailsScreen: React.FC<Props> = ({ navigation }) => {
               style={styles.runBtn}
               onPress={() => navigation.navigate('RunningMap')}
             >
-              <Ionicons name="navigate" size={18} color="#070B1B" />
+              <Ionicons name="navigate" size={18} color="#050708" />
               <Text style={styles.runBtnText}>Start GPS Run Now</Text>
             </TouchableOpacity>
           )}
@@ -339,7 +339,7 @@ const styles = StyleSheet.create({
   retryBtnText: {
     fontSize: 13.5,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
   dayCellQualified: {
     backgroundColor: '#FF8A4C',
@@ -380,6 +380,6 @@ const styles = StyleSheet.create({
   runBtnText: {
     fontSize: 15,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
 });

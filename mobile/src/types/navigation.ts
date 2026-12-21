@@ -1,5 +1,6 @@
 import type { NavigatorScreenParams } from '@react-navigation/native';
 import type { ActivityRecord, UserGender } from '../services/api';
+import type { IndiaFitnessEvent } from '../services/indiaEventsService';
 
 export type MainTabParamList = {
   HomeTab: undefined;
@@ -44,6 +45,7 @@ export type RootStackParamList = {
   EditProfile: undefined;
   ProfileCompletion: undefined;
   EventDetail: { eventId: string };
+  ExternalEventDetail: { event: IndiaFitnessEvent };
   EventLeaderboard: { eventId: string; eventTitle?: string };
   PointsHistory: undefined;
   StreakDetails: undefined;

@@ -85,7 +85,7 @@ export const RankBadge: React.FC<RankBadgeProps> = ({
         style={[
           styles.letter,
           {
-            color: active ? '#070B1B' : cfg.color,
+            color: active ? '#050708' : cfg.color,
             fontSize: Math.max(12, Math.round(size * 0.44)),
           },
         ]}

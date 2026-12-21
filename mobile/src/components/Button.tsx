@@ -116,7 +116,7 @@ export const Button: React.FC<ButtonProps> = ({
       {loading ? (
         <ActivityIndicator
           size="small"
-          color={variant === 'primary' ? '#FFFFFF' : colors.primary}
+          color={variant === 'primary' ? colors.textInverse : colors.primary}
         />
       ) : (
         <View style={styles.contentRow}>
@@ -169,10 +169,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
   },
   primaryShadow: {
-    ...shadows.subtle,
-    shadowColor: colors.primary,
-    shadowOpacity: 0.25,
-    elevation: 3,
+    ...shadows.greenGlow,
   },
   secondary: {
     backgroundColor: colors.surface,

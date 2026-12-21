@@ -9,6 +9,8 @@ import {
   RefreshControl,
   Alert,
   Image,
+  Modal,
+  TextInput,
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -26,21 +28,59 @@ import { useRunning } from '../../context/RunningContext';
 import { useGamificationSummary } from '../../hooks/useGamificationSummary';
 import { eventsApi, EventRecord } from '../../services/api';
 import {
+  IndiaDateFilter,
+  IndiaFitnessEvent,
+  fetchIndiaEventsCatalog,
+  filterAndGroupIndiaEvents,
+  formatVerifiedDate,
+  getSelectedIndiaCity,
+  isIndiaEventsCacheStale,
+  listSavedIndiaEventIds,
+  readCachedIndiaEvents,
+  setSelectedIndiaCity,
+  toggleSavedIndiaEvent,
+} from '../../services/indiaEventsService';
+import { openExternalUrl } from '../../utils/externalLink';
+import { ExternalEventCard } from '../../components/events/ExternalEventCard';
+import {
   formatShortDate,
   formatTimeRemaining,
   getChallengeTypeLabel,
   getParticipantStatusMeta,
 } from '../../utils/eventFormat';
 
+const EVENT_HERO_FALLBACK = require('../../../assets/images/event-challenge-hero.jpg');
+const SUGGESTED_INDIA_CITIES = [
+  'Bengaluru',
+  'Chennai',
+  'Goa',
+  'Hyderabad',
+  'Indore',
+  'Jaipur',
+  'Kolkata',
+  'Mumbai',
+  'New Delhi',
+  'Pune',
+];
+
+const DATE_FILTER_OPTIONS: Array<{ key: IndiaDateFilter; label: string }> = [
+  { key: 'all', label: 'Any Date' },
+  { key: 'next_7_days', label: 'Next 7 Days' },
+  { key: 'this_month', label: 'This Month' },
+  { key: 'next_3_months', label: 'Next 3 Months' },
+];
+
 type Props = CompositeScreenProps<
   BottomTabScreenProps<MainTabParamList, 'EventsTab'>,
   NativeStackScreenProps<RootStackParamList>
 >;
 
+type EventsModeKey = 'challenges' | 'india';
 type EventTabKey = 'live' | 'upcoming' | 'my' | 'completed';
 
 export const EventsScreen: React.FC<Props> = ({ navigation }) => {
-  const { token } = useAuth();
+  const { user, token } = useAuth();
+  const userId = String(user?.id || user?._id || 'anonymous');
   const { finishTrigger } = useRunning();
   const { width: windowWidth } = useWindowDimensions();
   const isDesktop = windowWidth >= 768;
@@ -52,6 +92,10 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
     refresh: refreshGamification,
   } = useGamificationSummary(token, finishTrigger);
 
+  // Top-level mode keeping internal challenges strictly separate from external India events
+  const [eventsMode, setEventsMode] = useState<EventsModeKey>('challenges');
+
+  // Existing RunWars Internal Challenges state (unchanged)
   const [activeTab, setActiveTab] = useState<EventTabKey>('live');
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [myEvents, setMyEvents] = useState<EventRecord[]>([]);
@@ -60,6 +104,23 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
   const [refreshing, setRefreshing] = useState(false);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Separate External India Fitness Events Discovery state
+  const [indiaEvents, setIndiaEvents] = useState<IndiaFitnessEvent[]>([]);
+  const [indiaLoading, setIndiaLoading] = useState(false);
+  const [indiaRefreshing, setIndiaRefreshing] = useState(false);
+  const [indiaError, setIndiaError] = useState<string | null>(null);
+  const [indiaOfflineCacheAt, setIndiaOfflineCacheAt] = useState<number | null>(null);
+  const [indiaCatalogUpdatedAt, setIndiaCatalogUpdatedAt] = useState<string | null>(null);
+  const [indiaLoadedOnce, setIndiaLoadedOnce] = useState(false);
+  const [savedIndiaIds, setSavedIndiaIds] = useState<string[]>([]);
+  const [userCity, setUserCity] = useState('');
+  const [cityModalVisible, setCityModalVisible] = useState(false);
+  const [cityDraft, setCityDraft] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('all');
+  const [selectedCityFilter, setSelectedCityFilter] = useState('all');
+  const [selectedDateFilter, setSelectedDateFilter] = useState<IndiaDateFilter>('all');
 
   const fetchAll = useCallback(async () => {
     try {
@@ -100,10 +161,79 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
     fetchAll();
   }, [fetchAll]);
 
+  const loadSavedAndCity = useCallback(async () => {
+    const [saved, storedCity] = await Promise.all([
+      listSavedIndiaEventIds(userId),
+      getSelectedIndiaCity(userId),
+    ]);
+    setSavedIndiaIds(saved);
+    setUserCity(storedCity);
+  }, [userId]);
+
+  const loadIndiaCatalog = useCallback(
+    async (forceRefresh = false) => {
+      if (forceRefresh) {
+        setIndiaRefreshing(true);
+      }
+      setIndiaError(null);
+
+      // Step 1: Serve valid cached data immediately when available
+      const cached = await readCachedIndiaEvents();
+      if (cached) {
+        setIndiaEvents(cached.payload.events);
+        setIndiaCatalogUpdatedAt(cached.payload.updatedAt);
+        setIndiaLoadedOnce(true);
+      } else if (!forceRefresh) {
+        setIndiaLoading(true);
+      }
+
+      const shouldFetch = forceRefresh || isIndiaEventsCacheStale(cached);
+      if (!shouldFetch) {
+        setIndiaOfflineCacheAt(null);
+        setIndiaLoading(false);
+        setIndiaRefreshing(false);
+        return;
+      }
+
+      try {
+        const fresh = await fetchIndiaEventsCatalog();
+        setIndiaEvents(fresh.payload.events);
+        setIndiaCatalogUpdatedAt(fresh.payload.updatedAt);
+        setIndiaOfflineCacheAt(null);
+        setIndiaError(null);
+      } catch (err: any) {
+        const msg = err?.message || 'Unable to load India events catalog.';
+        if (cached) {
+          // Keep cached events visible and surface non-blocking offline indicator
+          setIndiaOfflineCacheAt(cached.fetchedAt);
+          setIndiaError(msg);
+        } else {
+          setIndiaError(msg);
+        }
+      } finally {
+        setIndiaLoadedOnce(true);
+        setIndiaLoading(false);
+        setIndiaRefreshing(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    loadSavedAndCity();
+  }, [loadSavedAndCity]);
+
+  useEffect(() => {
+    if (eventsMode === 'india' && !indiaLoadedOnce) {
+      loadIndiaCatalog(false);
+    }
+  }, [eventsMode, indiaLoadedOnce, loadIndiaCatalog]);
+
   useFocusEffect(
     useCallback(() => {
       fetchAll();
-    }, [fetchAll])
+      loadSavedAndCity();
+    }, [fetchAll, loadSavedAndCity])
   );
 
   useEffect(() => {
@@ -113,9 +243,80 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
   }, [finishTrigger, fetchAll]);
 
   const onRefresh = () => {
+    if (eventsMode === 'india') {
+      loadIndiaCatalog(true);
+      return;
+    }
     setRefreshing(true);
     fetchAll();
   };
+
+  const handleToggleSaveIndiaEvent = useCallback(
+    async (event: IndiaFitnessEvent) => {
+      const next = await toggleSavedIndiaEvent(userId, event.id);
+      setSavedIndiaIds(next);
+    },
+    [userId]
+  );
+
+  const handleOpenExternalDetails = useCallback(
+    (event: IndiaFitnessEvent) => {
+      navigation.navigate('ExternalEventDetail', { event });
+    },
+    [navigation]
+  );
+
+  const handleRegisterExternal = useCallback((event: IndiaFitnessEvent) => {
+    openExternalUrl(event.registrationUrl, {
+      title: 'Open Official Registration',
+      eventName: event.name,
+    });
+  }, []);
+
+  const handleSaveCity = useCallback(
+    async (cityName: string) => {
+      const clean = cityName.trim();
+      await setSelectedIndiaCity(userId, clean);
+      setUserCity(clean);
+      setCityDraft('');
+      setCityModalVisible(false);
+    },
+    [userId]
+  );
+
+  const clearIndiaFilters = () => {
+    setSearchQuery('');
+    setSelectedCategory('all');
+    setSelectedCityFilter('all');
+    setSelectedDateFilter('all');
+  };
+
+  const hasActiveIndiaFilters =
+    searchQuery.trim().length > 0 ||
+    selectedCategory !== 'all' ||
+    selectedCityFilter !== 'all' ||
+    selectedDateFilter !== 'all';
+
+  const indiaSections = React.useMemo(
+    () =>
+      filterAndGroupIndiaEvents(
+        indiaEvents,
+        {
+          searchQuery,
+          category: selectedCategory,
+          city: selectedCityFilter,
+          dateFilter: selectedDateFilter,
+        },
+        savedIndiaIds,
+        userCity
+      ),
+    [indiaEvents, savedIndiaIds, searchQuery, selectedCategory, selectedCityFilter, selectedDateFilter, userCity]
+  );
+
+  const cityPickerOptions = React.useMemo(() => {
+    const merged = new Set([...indiaSections.availableCities, ...SUGGESTED_INDIA_CITIES]);
+    return Array.from(merged).sort((a, b) => a.localeCompare(b));
+  }, [indiaSections.availableCities]);
 
   const handleJoin = async (event: EventRecord) => {
     if (!token) {
@@ -165,53 +366,76 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
     return (
       <GlowingCard
         key={item._id}
-        glow={isLive ? 'cyan' : isUpcoming ? 'blue' : 'none'}
+        glow={isLive ? 'green' : isUpcoming ? 'blue' : 'none'}
         style={styles.card}
       >
-        {item.bannerUrl ? (
-          <Image
-            source={{ uri: item.bannerUrl }}
-            style={styles.bannerImage}
-            resizeMode="cover"
-          />
-        ) : null}
+        {(isLive || isUpcoming || item.bannerUrl) && (
+          <View style={styles.bannerWrap}>
+            <Image
+              source={item.bannerUrl ? { uri: item.bannerUrl } : EVENT_HERO_FALLBACK}
+              style={styles.bannerImage}
+              resizeMode="cover"
+            />
+            <View style={styles.bannerOverlay}>
+              <View
+                style={[
+                  styles.statusBadge,
+                  isLive
+                    ? styles.badgeLive
+                    : isUpcoming
+                      ? styles.badgeUpcoming
+                      : isCancelled
+                        ? styles.badgeCancelled
+                        : styles.badgeCompleted,
+                ]}
+              >
+                {isLive && <View style={styles.livePulseDot} />}
+                <Text
+                  style={[
+                    styles.statusBadgeText,
+                    isLive
+                      ? { color: '#050708' }
+                      : isUpcoming
+                        ? { color: '#FFFFFF' }
+                        : isCancelled
+                          ? { color: colors.pink }
+                          : { color: colors.textSecondary },
+                  ]}
+                >
+                  {isLive
+                    ? 'LIVE'
+                    : isUpcoming
+                      ? 'UPCOMING'
+                      : isCancelled
+                        ? 'CANCELLED'
+                        : 'COMPLETED'}
+                </Text>
+              </View>
+            </View>
+          </View>
+        )}
 
         {/* Badges Row */}
         <View style={styles.badgeRow}>
-          <View
-            style={[
-              styles.statusBadge,
-              isLive
-                ? styles.badgeLive
-                : isUpcoming
-                  ? styles.badgeUpcoming
-                  : isCancelled
-                    ? styles.badgeCancelled
-                    : styles.badgeCompleted,
-            ]}
-          >
-            {isLive && <View style={styles.livePulseDot} />}
-            <Text
+          {!(isLive || isUpcoming || item.bannerUrl) && (
+            <View
               style={[
-                styles.statusBadgeText,
-                isLive
-                  ? { color: '#22C55E' }
-                  : isUpcoming
-                    ? { color: colors.electricBlue }
-                    : isCancelled
-                      ? { color: colors.pink }
-                      : { color: colors.textSecondary },
+                styles.statusBadge,
+                isCancelled ? styles.badgeCancelled : styles.badgeCompleted,
               ]}
             >
-              {isLive
-                ? 'LIVE'
-                : isUpcoming
-                  ? 'UPCOMING'
-                  : isCancelled
-                    ? 'CANCELLED'
-                    : 'COMPLETED'}
-            </Text>
-          </View>
+              <Text
+                style={[
+                  styles.statusBadgeText,
+                  isCancelled
+                    ? { color: colors.pink }
+                    : { color: colors.textSecondary },
+                ]}
+              >
+                {isCancelled ? 'CANCELLED' : 'COMPLETED'}
+              </Text>
+            </View>
+          )}
 
           <View style={styles.categoryChip}>
             <Text style={styles.categoryChipText} numberOfLines={1}>
@@ -241,7 +465,7 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
         {/* Key Challenge Metrics */}
         <View style={styles.metricsGrid}>
           <View style={styles.metricPill}>
-            <Ionicons name="flag-outline" size={13} color={colors.neonCyan} />
+            <Ionicons name="flag-outline" size={13} color={colors.neonGreen} />
             <Text style={styles.metricText}>
               {item.challengeType === 'DAILY_RUNNING'
                 ? `${item.targetDays || 1} Days (${item.minActivityDistanceKm || 0.5} km/day)`
@@ -290,7 +514,7 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
                     width: `${Math.min(100, Math.max(0, part.progressPercentage))}%`,
                     backgroundColor:
                       part.completionStatus === 'completed'
-                        ? '#22C55E'
+                        ? colors.neonGreen
                         : part.completionStatus === 'expired'
                           ? colors.pink
                           : colors.neonCyan,
@@ -335,11 +559,12 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
               activeOpacity={0.85}
             >
               {joiningId === item._id ? (
-                <ActivityIndicator size="small" color="#070B1B" />
+                <ActivityIndicator size="small" color="#050708" />
               ) : (
                 <>
-                  <Ionicons name="flash" size={15} color="#070B1B" />
-                  <Text style={styles.primaryActionText}>Join Event</Text>
+                  <Ionicons name="flash" size={15} color="#050708" />
+                  <Text style={styles.primaryActionText}>Join Challenge</Text>
+                  <Ionicons name="arrow-forward" size={14} color="#050708" />
                 </>
               )}
             </TouchableOpacity>
@@ -365,7 +590,7 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
             }
             activeOpacity={0.8}
           >
-            <Ionicons name="podium-outline" size={16} color={colors.neonCyan} />
+            <Ionicons name="podium-outline" size={16} color={colors.neonGreen} />
             <Text style={styles.leaderboardBtnText}>Leaderboard</Text>
           </TouchableOpacity>
         </View>
@@ -373,23 +598,333 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
     );
   };
 
+  const renderIndiaSkeleton = () => (
+    <View style={styles.listStack}>
+      {[0, 1].map((idx) => (
+        <View key={idx} style={styles.skeletonCard}>
+          <View style={styles.skeletonMedia} />
+          <View style={[styles.skeletonLine, { width: '40%' }]} />
+          <View style={[styles.skeletonLine, { width: '82%', height: 18 }]} />
+          <View style={[styles.skeletonLine, { width: '60%' }]} />
+          <View style={styles.skeletonBtnRow}>
+            <View style={styles.skeletonBtn} />
+            <View style={styles.skeletonBtn} />
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+
+  const renderIndiaSectionCarousel = (title: string, icon: keyof typeof Ionicons.glyphMap, list: IndiaFitnessEvent[]) => {
+    if (list.length === 0) return null;
+    return (
+      <View style={styles.indiaSectionWrap}>
+        <View style={styles.indiaSectionHeader}>
+          <View style={styles.indiaSectionTitleRow}>
+            <Ionicons name={icon} size={17} color={colors.neonGreen} />
+            <Text style={styles.indiaSectionTitle}>{title}</Text>
+          </View>
+          <Text style={styles.indiaSectionCount}>{list.length}</Text>
+        </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.carouselRow}
+        >
+          {list.map((ev) => (
+            <ExternalEventCard
+              key={`${title}-${ev.id}`}
+              event={ev}
+              compact
+              isSaved={savedIndiaIds.includes(ev.id)}
+              onPressDetails={handleOpenExternalDetails}
+              onPressRegister={handleRegisterExternal}
+              onToggleSave={handleToggleSaveIndiaEvent}
+            />
+          ))}
+        </ScrollView>
+      </View>
+    );
+  };
+
+  const renderIndiaEventsView = () => (
+    <View>
+      {/* Search Bar */}
+      <View style={styles.searchWrap}>
+        <Ionicons name="search-outline" size={18} color={colors.textMuted} />
+        <TextInput
+          style={styles.searchInput}
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          placeholder="Search races, cities, organizers..."
+          placeholderTextColor={colors.textMuted}
+          returnKeyType="search"
+        />
+        {searchQuery.length > 0 && (
+          <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* Manual City Selector Row (Zero automatic location permission prompt) */}
+      <View style={styles.cityRow}>
+        <TouchableOpacity
+          style={styles.citySelectorBtn}
+          onPress={() => {
+            setCityDraft(userCity);
+            setCityModalVisible(true);
+          }}
+          activeOpacity={0.82}
+        >
+          <Ionicons name="location-outline" size={15} color={colors.neonGreen} />
+          <Text style={styles.citySelectorText} numberOfLines={1}>
+            {userCity ? `Near: ${userCity}` : 'Select your city'}
+          </Text>
+          <Ionicons name="chevron-down" size={14} color={colors.textSecondary} />
+        </TouchableOpacity>
+
+        {hasActiveIndiaFilters && (
+          <TouchableOpacity style={styles.clearFiltersBtn} onPress={clearIndiaFilters}>
+            <Ionicons name="refresh-outline" size={14} color={colors.pink} />
+            <Text style={styles.clearFiltersText}>Clear filters</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* Date Filter Chips */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filterChipsRow}
+      >
+        {DATE_FILTER_OPTIONS.map((opt) => {
+          const active = selectedDateFilter === opt.key;
+          return (
+            <TouchableOpacity
+              key={opt.key}
+              style={[styles.filterChip, active && styles.filterChipActive]}
+              onPress={() => setSelectedDateFilter(opt.key)}
+            >
+              <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                {opt.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      {/* Category Filter Chips (Dynamic from verified catalog) */}
+      {indiaSections.availableCategories.length > 0 && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterChipsRow}
+        >
+          <TouchableOpacity
+            style={[styles.filterChip, selectedCategory === 'all' && styles.filterChipActive]}
+            onPress={() => setSelectedCategory('all')}
+          >
+            <Text
+              style={[
+                styles.filterChipText,
+                selectedCategory === 'all' && styles.filterChipTextActive,
+              ]}
+            >
+              All Categories
+            </Text>
+          </TouchableOpacity>
+          {indiaSections.availableCategories.map((cat) => {
+            const active = selectedCategory === cat;
+            return (
+              <TouchableOpacity
+                key={cat}
+                style={[styles.filterChip, active && styles.filterChipActive]}
+                onPress={() => setSelectedCategory(cat)}
+              >
+                <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                  {cat}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      )}
+
+      {/* City Filter Chips (Dynamic from verified catalog) */}
+      {indiaSections.availableCities.length > 0 && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterChipsRow}
+        >
+          <TouchableOpacity
+            style={[styles.filterChip, selectedCityFilter === 'all' && styles.filterChipActive]}
+            onPress={() => setSelectedCityFilter('all')}
+          >
+            <Text
+              style={[
+                styles.filterChipText,
+                selectedCityFilter === 'all' && styles.filterChipTextActive,
+              ]}
+            >
+              All Cities
+            </Text>
+          </TouchableOpacity>
+          {indiaSections.availableCities.map((city) => {
+            const active = selectedCityFilter === city;
+            return (
+              <TouchableOpacity
+                key={city}
+                style={[styles.filterChip, active && styles.filterChipActive]}
+                onPress={() => setSelectedCityFilter(city)}
+              >
+                <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                  {city}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      )}
+
+      {/* Offline / Stale Cache Indicator */}
+      {indiaOfflineCacheAt !== null && (
+        <View style={styles.offlineBanner}>
+          <Ionicons name="cloud-offline-outline" size={16} color={colors.gold} />
+          <Text style={styles.offlineBannerText}>
+            Offline — showing cached events from{' '}
+            {formatVerifiedDate(new Date(indiaOfflineCacheAt).toISOString())}
+          </Text>
+          <TouchableOpacity onPress={() => loadIndiaCatalog(true)}>
+            <Text style={styles.offlineRetryText}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* Freshness Disclaimer */}
+      {indiaCatalogUpdatedAt && indiaEvents.length > 0 && (
+        <Text style={styles.catalogMetaText}>
+          Catalog updated {formatVerifiedDate(indiaCatalogUpdatedAt)} · External events — confirm slots & fees on organizer site.
+        </Text>
+      )}
+
+      {/* Main Content States */}
+      {indiaLoading && !indiaLoadedOnce ? (
+        renderIndiaSkeleton()
+      ) : indiaError && indiaEvents.length === 0 ? (
+        <GlowingCard style={styles.emptyCard}>
+          <Ionicons name="cloud-offline-outline" size={32} color={colors.pink} />
+          <Text style={styles.emptyTitle}>Unable to Load India Events</Text>
+          <Text style={styles.emptySub}>{indiaError}</Text>
+          <TouchableOpacity style={styles.retryBtn} onPress={() => loadIndiaCatalog(true)}>
+            <Text style={styles.retryBtnText}>Retry</Text>
+          </TouchableOpacity>
+        </GlowingCard>
+      ) : indiaSections.activeEventsCount === 0 ? (
+        <GlowingCard style={styles.emptyCard}>
+          <Ionicons name="calendar-outline" size={34} color={colors.neonGreen} />
+          <Text style={styles.emptyTitle}>No Upcoming India Events Yet</Text>
+          <Text style={styles.emptySub}>
+            Verified fitness events published to the RunWars-India-Events catalog will appear here automatically without an app update.
+          </Text>
+          <TouchableOpacity style={styles.retryBtn} onPress={() => loadIndiaCatalog(true)}>
+            <Text style={styles.retryBtnText}>Refresh Catalog</Text>
+          </TouchableOpacity>
+        </GlowingCard>
+      ) : hasActiveIndiaFilters ? (
+        indiaSections.allFiltered.length === 0 ? (
+          <GlowingCard style={styles.emptyCard}>
+            <Ionicons name="search-outline" size={32} color={colors.neonGreen} />
+            <Text style={styles.emptyTitle}>No Matching Events</Text>
+            <Text style={styles.emptySub}>
+              Try adjusting your search query, city, category, or date range.
+            </Text>
+            <TouchableOpacity style={styles.retryBtn} onPress={clearIndiaFilters}>
+              <Text style={styles.retryBtnText}>Clear Filters</Text>
+            </TouchableOpacity>
+          </GlowingCard>
+        ) : (
+          <View style={styles.listStack}>
+            <Text style={styles.filteredCountText}>
+              Showing {indiaSections.allFiltered.length}{' '}
+              {indiaSections.allFiltered.length === 1 ? 'event' : 'events'}
+            </Text>
+            {indiaSections.allFiltered.map((ev) => (
+              <ExternalEventCard
+                key={ev.id}
+                event={ev}
+                isSaved={savedIndiaIds.includes(ev.id)}
+                onPressDetails={handleOpenExternalDetails}
+                onPressRegister={handleRegisterExternal}
+                onToggleSave={handleToggleSaveIndiaEvent}
+              />
+            ))}
+          </View>
+        )
+      ) : (
+        <View>
+          {renderIndiaSectionCarousel('Featured Events', 'sparkles-outline', indiaSections.featured)}
+          {renderIndiaSectionCarousel(
+            userCity ? `Near You (${userCity})` : 'Near You',
+            'location-outline',
+            indiaSections.nearYou
+          )}
+          {renderIndiaSectionCarousel('Trending in India', 'flame-outline', indiaSections.trending)}
+          {renderIndiaSectionCarousel('Upcoming Marathons', 'footsteps-outline', indiaSections.marathons)}
+          {renderIndiaSectionCarousel('Cycling & Triathlon', 'bicycle-outline', indiaSections.cyclingTriathlon)}
+          {renderIndiaSectionCarousel('Fitness Competitions', 'barbell-outline', indiaSections.competitions)}
+          {renderIndiaSectionCarousel('Virtual Challenges', 'globe-outline', indiaSections.virtual)}
+          {renderIndiaSectionCarousel('Saved / My Events', 'bookmark-outline', indiaSections.saved)}
+
+          {/* Fallback list if verified events exist in catalog without matching curated bucket */}
+          {indiaSections.featured.length === 0 &&
+            indiaSections.nearYou.length === 0 &&
+            indiaSections.trending.length === 0 &&
+            indiaSections.marathons.length === 0 &&
+            indiaSections.cyclingTriathlon.length === 0 &&
+            indiaSections.competitions.length === 0 &&
+            indiaSections.virtual.length === 0 &&
+            indiaSections.saved.length === 0 && (
+              <View style={styles.listStack}>
+                {indiaSections.allFiltered.map((ev) => (
+                  <ExternalEventCard
+                    key={ev.id}
+                    event={ev}
+                    isSaved={savedIndiaIds.includes(ev.id)}
+                    onPressDetails={handleOpenExternalDetails}
+                    onPressRegister={handleRegisterExternal}
+                    onToggleSave={handleToggleSaveIndiaEvent}
+                  />
+                ))}
+              </View>
+            )}
+        </View>
+      )}
+    </View>
+  );
+
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <ScrollView
         contentContainerStyle={[styles.scrollContent, isDesktop && styles.desktopContainer]}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={eventsMode === 'india' ? indiaRefreshing : refreshing}
             onRefresh={onRefresh}
-            tintColor={colors.neonCyan}
-            colors={[colors.neonCyan]}
+            tintColor={colors.neonGreen}
+            colors={[colors.neonGreen]}
           />
         }
         showsVerticalScrollIndicator={false}
       >
         <Header
-          title="Live Events & Challenges"
-          subtitle="Compete with GPS runs, track progress, and earn points"
+          title={eventsMode === 'india' ? 'India Fitness Events' : 'Live Events & Challenges'}
+          subtitle={
+            eventsMode === 'india'
+              ? 'Discover verified marathons, rides & competitions across India'
+              : 'Compete with GPS runs, track progress, and earn points'
+          }
         />
 
         <TopGamificationBar
@@ -402,84 +937,201 @@ export const EventsScreen: React.FC<Props> = ({ navigation }) => {
           onPressNotifications={() => navigation.navigate('Notifications')}
         />
 
-        {/* Sub-navigation Tabs */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.tabsRow}
-        >
-          {(
-            [
-              { key: 'live', label: `Live (${liveList.length})` },
-              { key: 'upcoming', label: `Upcoming (${upcomingList.length})` },
-              { key: 'my', label: `My Challenges (${myEvents.length})` },
-              { key: 'completed', label: `Completed (${completedEvents.length})` },
-            ] as const
-          ).map((tab) => {
-            const active = activeTab === tab.key;
-            return (
-              <TouchableOpacity
-                key={tab.key}
-                style={[styles.tabPill, active && styles.tabPillActive]}
-                onPress={() => setActiveTab(tab.key)}
-                activeOpacity={0.8}
-              >
-                <Text style={[styles.tabText, active && styles.tabTextActive]}>
-                  {tab.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+        {/* Top-Level Segmented Switch: RunWars Challenges | India Events */}
+        <View style={styles.modeSwitchTrack}>
+          <TouchableOpacity
+            style={[
+              styles.modeSwitchBtn,
+              eventsMode === 'challenges' && styles.modeSwitchBtnActive,
+            ]}
+            onPress={() => setEventsMode('challenges')}
+            activeOpacity={0.85}
+          >
+            <Text
+              style={[
+                styles.modeSwitchText,
+                eventsMode === 'challenges' && styles.modeSwitchTextActive,
+              ]}
+              numberOfLines={1}
+            >
+              RunWars Challenges
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              styles.modeSwitchBtn,
+              eventsMode === 'india' && styles.modeSwitchBtnActive,
+            ]}
+            onPress={() => setEventsMode('india')}
+            activeOpacity={0.85}
+          >
+            <Text
+              style={[
+                styles.modeSwitchText,
+                eventsMode === 'india' && styles.modeSwitchTextActive,
+              ]}
+              numberOfLines={1}
+            >
+              India Events
+            </Text>
+          </TouchableOpacity>
+        </View>
 
-        {loading ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="large" color={colors.neonCyan} />
-            <Text style={styles.loadingText}>Loading live events...</Text>
-          </View>
-        ) : errorMsg ? (
-          <GlowingCard style={styles.emptyCard}>
-            <Ionicons name="cloud-offline-outline" size={32} color={colors.pink} />
-            <Text style={styles.emptyTitle}>Connection Issue</Text>
-            <Text style={styles.emptySub}>{errorMsg}</Text>
-            <TouchableOpacity style={styles.retryBtn} onPress={fetchAll}>
-              <Text style={styles.retryBtnText}>Retry</Text>
-            </TouchableOpacity>
-          </GlowingCard>
-        ) : currentList.length === 0 ? (
-          <GlowingCard style={styles.emptyCard}>
-            <Ionicons
-              name={
-                activeTab === 'live'
-                  ? 'flame-outline'
-                  : activeTab === 'upcoming'
-                    ? 'calendar-outline'
-                    : activeTab === 'my'
-                      ? 'ribbon-outline'
-                      : 'trophy-outline'
-              }
-              size={34}
-              color={colors.neonCyan}
-            />
-            <Text style={styles.emptyTitle}>
-              {activeTab === 'live'
-                ? 'No Live Events Right Now'
-                : activeTab === 'upcoming'
-                  ? 'No Upcoming Events Scheduled'
-                  : activeTab === 'my'
-                    ? 'No Challenges Joined Yet'
-                    : 'No Completed Events Yet'}
-            </Text>
-            <Text style={styles.emptySub}>
-              {activeTab === 'my'
-                ? 'Join a live or upcoming challenge to start tracking GPS runs toward rewards.'
-                : 'New community challenges published by RunWars admins will appear here automatically.'}
-            </Text>
-          </GlowingCard>
+        {eventsMode === 'india' ? (
+          renderIndiaEventsView()
         ) : (
-          <View style={styles.listStack}>{currentList.map(renderEventCard)}</View>
+          <>
+            {/* Sub-navigation Tabs (Existing 4 RunWars Challenge tabs unchanged) */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.tabsRow}
+            >
+              {(
+                [
+                  { key: 'live', label: `Live (${liveList.length})` },
+                  { key: 'upcoming', label: `Upcoming (${upcomingList.length})` },
+                  { key: 'my', label: `My Challenges (${myEvents.length})` },
+                  { key: 'completed', label: `Completed (${completedEvents.length})` },
+                ] as const
+              ).map((tab) => {
+                const active = activeTab === tab.key;
+                return (
+                  <TouchableOpacity
+                    key={tab.key}
+                    style={[styles.tabPill, active && styles.tabPillActive]}
+                    onPress={() => setActiveTab(tab.key)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.tabText, active && styles.tabTextActive]}>
+                      {tab.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {loading ? (
+              <View style={styles.centerBox}>
+                <ActivityIndicator size="large" color={colors.neonGreen} />
+                <Text style={styles.loadingText}>Loading live events...</Text>
+              </View>
+            ) : errorMsg ? (
+              <GlowingCard style={styles.emptyCard}>
+                <Ionicons name="cloud-offline-outline" size={32} color={colors.pink} />
+                <Text style={styles.emptyTitle}>Connection Issue</Text>
+                <Text style={styles.emptySub}>{errorMsg}</Text>
+                <TouchableOpacity style={styles.retryBtn} onPress={fetchAll}>
+                  <Text style={styles.retryBtnText}>Retry</Text>
+                </TouchableOpacity>
+              </GlowingCard>
+            ) : currentList.length === 0 ? (
+              <GlowingCard style={styles.emptyCard}>
+                <Ionicons
+                  name={
+                    activeTab === 'live'
+                      ? 'flame-outline'
+                      : activeTab === 'upcoming'
+                        ? 'calendar-outline'
+                        : activeTab === 'my'
+                          ? 'ribbon-outline'
+                          : 'trophy-outline'
+                  }
+                  size={34}
+                  color={colors.neonGreen}
+                />
+                <Text style={styles.emptyTitle}>
+                  {activeTab === 'live'
+                    ? 'No Live Events Right Now'
+                    : activeTab === 'upcoming'
+                      ? 'No Upcoming Events Scheduled'
+                      : activeTab === 'my'
+                        ? 'No Challenges Joined Yet'
+                        : 'No Completed Events Yet'}
+                </Text>
+                <Text style={styles.emptySub}>
+                  {activeTab === 'my'
+                    ? 'Join a live or upcoming challenge to start tracking GPS runs toward rewards.'
+                    : 'New community challenges published by RunWars admins will appear here automatically.'}
+                </Text>
+              </GlowingCard>
+            ) : (
+              <View style={styles.listStack}>{currentList.map(renderEventCard)}</View>
+            )}
+          </>
         )}
       </ScrollView>
+
+      {/* Manual City Selection Modal (No automatic GPS prompt) */}
+      <Modal
+        visible={cityModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setCityModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.cityModalSheet}>
+            <View style={styles.modalHeaderRow}>
+              <Text style={styles.modalTitle}>Select Your City</Text>
+              <TouchableOpacity onPress={() => setCityModalVisible(false)}>
+                <Ionicons name="close" size={22} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.modalSub}>
+              Personalize the "Near You" section manually without sharing GPS location.
+            </Text>
+
+            <View style={styles.cityInputRow}>
+              <TextInput
+                style={styles.cityInput}
+                value={cityDraft}
+                onChangeText={setCityDraft}
+                placeholder="Type a city name (e.g. Indore)"
+                placeholderTextColor={colors.textMuted}
+              />
+              <TouchableOpacity
+                style={styles.citySaveBtn}
+                onPress={() => handleSaveCity(cityDraft)}
+              >
+                <Text style={styles.citySaveBtnText}>Save</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 260 }} showsVerticalScrollIndicator={false}>
+              <View style={styles.cityGrid}>
+                {cityPickerOptions.map((c) => {
+                  const selected = userCity.toLowerCase() === c.toLowerCase();
+                  return (
+                    <TouchableOpacity
+                      key={c}
+                      style={[styles.cityOptionChip, selected && styles.cityOptionChipActive]}
+                      onPress={() => handleSaveCity(c)}
+                    >
+                      <Text
+                        style={[
+                          styles.cityOptionText,
+                          selected && styles.cityOptionTextActive,
+                        ]}
+                      >
+                        {c}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </ScrollView>
+
+            {userCity ? (
+              <TouchableOpacity
+                style={styles.clearCityBtn}
+                onPress={() => handleSaveCity('')}
+              >
+                <Text style={styles.clearCityText}>Clear Selected City</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -513,8 +1165,8 @@ const styles = StyleSheet.create({
     borderColor: colors.surfaceBorder,
   },
   tabPillActive: {
-    backgroundColor: colors.neonCyan,
-    borderColor: colors.neonCyan,
+    backgroundColor: colors.neonGreen,
+    borderColor: colors.neonGreen,
   },
   tabText: {
     fontSize: 12.5,
@@ -522,7 +1174,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   tabTextActive: {
-    color: '#070B1B',
+    color: '#050708',
     fontWeight: '900',
   },
   listStack: {
@@ -530,13 +1182,26 @@ const styles = StyleSheet.create({
   },
   card: {
     padding: 16,
+    overflow: 'hidden',
+  },
+  bannerWrap: {
+    width: '100%',
+    height: 138,
+    borderRadius: 14,
+    marginBottom: 12,
+    overflow: 'hidden',
+    backgroundColor: colors.backgroundElevated,
+    position: 'relative',
   },
   bannerImage: {
     width: '100%',
-    height: 130,
-    borderRadius: 14,
-    marginBottom: 12,
-    backgroundColor: colors.backgroundElevated,
+    height: '100%',
+  },
+  bannerOverlay: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    flexDirection: 'row',
   },
   badgeRow: {
     flexDirection: 'row',
@@ -548,25 +1213,25 @@ const styles = StyleSheet.create({
   statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 9,
+    paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 10,
+    borderRadius: 999,
     gap: 5,
   },
   badgeLive: {
-    backgroundColor: 'rgba(34, 197, 94, 0.16)',
+    backgroundColor: colors.neonGreen,
     borderWidth: 1,
-    borderColor: 'rgba(34, 197, 94, 0.45)',
+    borderColor: '#B9FF7D',
   },
   badgeUpcoming: {
-    backgroundColor: 'rgba(57, 140, 255, 0.16)',
+    backgroundColor: 'rgba(57, 140, 255, 0.9)',
     borderWidth: 1,
-    borderColor: 'rgba(57, 140, 255, 0.45)',
+    borderColor: 'rgba(147, 197, 253, 0.5)',
   },
   badgeCompleted: {
-    backgroundColor: 'rgba(170, 180, 208, 0.14)',
+    backgroundColor: 'rgba(156, 168, 173, 0.14)',
     borderWidth: 1,
-    borderColor: 'rgba(170, 180, 208, 0.35)',
+    borderColor: 'rgba(156, 168, 173, 0.35)',
   },
   badgeCancelled: {
     backgroundColor: 'rgba(255, 84, 126, 0.16)',
@@ -574,10 +1239,10 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255, 84, 126, 0.45)',
   },
   livePulseDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#22C55E',
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#050708',
   },
   statusBadgeText: {
     fontSize: 10.5,
@@ -627,7 +1292,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(39, 232, 255, 0.1)',
+    backgroundColor: 'rgba(95, 242, 24, 0.1)',
     borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 6,
@@ -698,7 +1363,7 @@ const styles = StyleSheet.create({
   progressPct: {
     fontSize: 12,
     fontWeight: '900',
-    color: colors.neonCyan,
+    color: colors.neonGreen,
   },
   progressTrack: {
     height: 8,
@@ -745,15 +1410,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: colors.neonCyan,
+    backgroundColor: colors.neonGreen,
     paddingHorizontal: 16,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 999,
   },
   primaryActionText: {
     fontSize: 13,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
   secondaryActionBtn: {
     backgroundColor: colors.surfaceElevated,
@@ -761,7 +1426,7 @@ const styles = StyleSheet.create({
     borderColor: colors.surfaceBorder,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 999,
   },
   secondaryActionText: {
     fontSize: 12.5,
@@ -772,18 +1437,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(39, 232, 255, 0.1)',
+    backgroundColor: 'rgba(95, 242, 24, 0.1)',
     borderWidth: 1,
-    borderColor: 'rgba(39, 232, 255, 0.35)',
+    borderColor: 'rgba(95, 242, 24, 0.34)',
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 999,
     marginLeft: 'auto',
   },
   leaderboardBtnText: {
     fontSize: 12,
     fontWeight: '800',
-    color: colors.neonCyan,
+    color: colors.neonGreen,
   },
   centerBox: {
     paddingVertical: 48,
@@ -815,12 +1480,319 @@ const styles = StyleSheet.create({
     marginTop: 8,
     paddingHorizontal: 18,
     paddingVertical: 9,
-    borderRadius: 12,
-    backgroundColor: colors.neonCyan,
+    borderRadius: 999,
+    backgroundColor: colors.neonGreen,
   },
   retryBtnText: {
     fontSize: 13,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
+  },
+  modeSwitchTrack: {
+    flexDirection: 'row',
+    backgroundColor: colors.surface,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    padding: 4,
+    marginBottom: 14,
+  },
+  modeSwitchBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeSwitchBtnActive: {
+    backgroundColor: colors.neonGreen,
+  },
+  modeSwitchText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  modeSwitchTextActive: {
+    color: '#050708',
+    fontWeight: '900',
+  },
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    height: 44,
+    marginBottom: 10,
+  },
+  searchInput: {
+    flex: 1,
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    paddingVertical: 0,
+  },
+  cityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 8,
+  },
+  citySelectorBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(95, 242, 24, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(95, 242, 24, 0.34)',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    maxWidth: '64%',
+  },
+  citySelectorText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.neonGreen,
+    flexShrink: 1,
+  },
+  clearFiltersBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 84, 126, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 84, 126, 0.35)',
+  },
+  clearFiltersText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: colors.pink,
+  },
+  filterChipsRow: {
+    flexDirection: 'row',
+    gap: 7,
+    paddingVertical: 3,
+    marginBottom: 6,
+  },
+  filterChip: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  filterChipActive: {
+    backgroundColor: 'rgba(95, 242, 24, 0.16)',
+    borderColor: colors.neonGreen,
+  },
+  filterChipText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  filterChipTextActive: {
+    color: colors.neonGreen,
+    fontWeight: '800',
+  },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(255, 212, 71, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 212, 71, 0.35)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginTop: 6,
+    marginBottom: 10,
+  },
+  offlineBannerText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: '#F5E4A8',
+    fontWeight: '600',
+  },
+  offlineRetryText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: colors.gold,
+  },
+  catalogMetaText: {
+    fontSize: 11,
+    color: colors.textMuted,
+    marginTop: 4,
+    marginBottom: 12,
+  },
+  filteredCountText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  indiaSectionWrap: {
+    marginBottom: 18,
+  },
+  indiaSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 9,
+  },
+  indiaSectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  indiaSectionTitle: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#FFFFFF',
+  },
+  indiaSectionCount: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: colors.neonGreen,
+    backgroundColor: 'rgba(95, 242, 24, 0.12)',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  carouselRow: {
+    gap: 12,
+    paddingRight: 8,
+  },
+  skeletonCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    padding: 14,
+    gap: 10,
+  },
+  skeletonMedia: {
+    height: 118,
+    borderRadius: 14,
+    backgroundColor: '#192123',
+  },
+  skeletonLine: {
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#1E272A',
+  },
+  skeletonBtnRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 4,
+  },
+  skeletonBtn: {
+    flex: 1,
+    height: 36,
+    borderRadius: 999,
+    backgroundColor: '#1E272A',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    justifyContent: 'flex-end',
+  },
+  cityModalSheet: {
+    backgroundColor: colors.backgroundElevated,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: 1,
+    borderColor: colors.surfaceBorder,
+    padding: 18,
+    paddingBottom: 28,
+    gap: 12,
+  },
+  modalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: '#FFFFFF',
+  },
+  modalSub: {
+    fontSize: 12.5,
+    color: colors.textSecondary,
+    lineHeight: 18,
+  },
+  cityInputRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  cityInput: {
+    flex: 1,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    height: 42,
+    color: '#FFFFFF',
+    fontSize: 14,
+  },
+  citySaveBtn: {
+    backgroundColor: colors.neonGreen,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  citySaveBtnText: {
+    fontSize: 13.5,
+    fontWeight: '900',
+    color: '#050708',
+  },
+  cityGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  cityOptionChip: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  cityOptionChipActive: {
+    backgroundColor: colors.neonGreen,
+    borderColor: colors.neonGreen,
+  },
+  cityOptionText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#DCE4E6',
+  },
+  cityOptionTextActive: {
+    color: '#050708',
+    fontWeight: '900',
+  },
+  clearCityBtn: {
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 84, 126, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 84, 126, 0.35)',
+  },
+  clearCityText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.pink,
   },
 });

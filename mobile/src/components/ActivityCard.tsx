@@ -27,11 +27,11 @@ export const ActivityCard: React.FC<ActivityCardProps> = ({
   const secs = (activity.durationSeconds % 60).toString().padStart(2, '0');
 
   return (
-    <GlowingCard glow="cyan" onPress={onPress} style={[styles.card, style]}>
+    <GlowingCard glow="green" onPress={onPress} style={[styles.card, style]}>
       <View style={styles.topRow}>
         <View style={styles.titleRow}>
           <View style={styles.iconCircle}>
-            <Ionicons name="footsteps" size={17} color={colors.neonCyan} />
+            <Ionicons name="footsteps" size={17} color={colors.neonGreen} />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.title} numberOfLines={1}>
@@ -41,13 +41,13 @@ export const ActivityCard: React.FC<ActivityCardProps> = ({
           </View>
         </View>
         <View style={styles.chevronBadge}>
-          <Ionicons name="chevron-forward" size={16} color={colors.neonCyan} />
+          <Ionicons name="chevron-forward" size={16} color={colors.neonGreen} />
         </View>
       </View>
 
       <View style={styles.metricsRow}>
         <View style={styles.metricBlock}>
-          <Text style={[styles.metricValue, { color: colors.neonCyan }]}>
+          <Text style={[styles.metricValue, { color: colors.neonGreen }]}>
             {activity.distanceKm.toFixed(2)}
           </Text>
           <Text style={styles.metricLabel}>KM</Text>
@@ -99,9 +99,9 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 12,
-    backgroundColor: 'rgba(39, 232, 255, 0.14)',
+    backgroundColor: 'rgba(95, 242, 24, 0.12)',
     borderWidth: 1,
-    borderColor: 'rgba(39, 232, 255, 0.35)',
+    borderColor: 'rgba(95, 242, 24, 0.34)',
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 12,
@@ -120,9 +120,9 @@ const styles = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 15,
-    backgroundColor: '#10162D',
+    backgroundColor: '#0B0F10',
     borderWidth: 1,
-    borderColor: '#24315E',
+    borderColor: '#212D2E',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -130,12 +130,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#10162D',
+    backgroundColor: '#0B0F10',
     borderRadius: 14,
     paddingVertical: 12,
     paddingHorizontal: 8,
     borderWidth: 1,
-    borderColor: '#1E2A52',
+    borderColor: '#1E2829',
   },
   metricBlock: {
     flex: 1,
@@ -156,6 +156,6 @@ const styles = StyleSheet.create({
   divider: {
     width: 1,
     height: 24,
-    backgroundColor: '#24315E',
+    backgroundColor: '#212D2E',
   },
 });

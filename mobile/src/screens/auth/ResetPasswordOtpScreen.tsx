@@ -1,21 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
-  KeyboardAvoidingView,
-  Platform,
   TouchableOpacity,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { CompositeScreenProps } from '@react-navigation/native';
+import { CompositeScreenProps, useFocusEffect } from '@react-navigation/native';
 import { AuthStackParamList, RootStackParamList } from '../../types/navigation';
 import { colors, shadows } from '../../theme/colors';
-import { OtpInput } from '../../components/OtpInput';
+import { OtpInput, OtpDialStatus } from '../../components/OtpInput';
 import { Button } from '../../components/Button';
+import { KeyboardAwareScrollView } from '../../components/KeyboardAwareScrollView';
 import { authApi } from '../../services/api';
 
 type Props = CompositeScreenProps<
@@ -28,10 +26,38 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
 
   const [otp, setOtp] = useState('');
   const [error, setError] = useState('');
+  const [dialStatus, setDialStatus] = useState<OtpDialStatus>('idle');
+  const [errorTrigger, setErrorTrigger] = useState(0);
   const [resendStatus, setResendStatus] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [resendCountdown, setResendCountdown] = useState(60);
   const [canResend, setCanResend] = useState(false);
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
+
+  const clearSuccessTimer = useCallback(() => {
+    if (successTimerRef.current) {
+      clearTimeout(successTimerRef.current);
+      successTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearSuccessTimer();
+    };
+  }, [clearSuccessTimer]);
+
+  // Cancel pending success navigation if user leaves this screen via back/cancel before the timer fires
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        clearSuccessTimer();
+      };
+    }, [clearSuccessTimer])
+  );
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | null = null;
@@ -49,13 +75,14 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
   }, [resendCountdown]);
 
   const handleResend = async () => {
-    if (!canResend) return;
+    if (!canResend || isLoading || dialStatus === 'success') return;
     setError('');
     setResendStatus('');
 
     try {
       await authApi.forgotPassword(email);
       setOtp('');
+      setDialStatus('idle');
       setCanResend(false);
       setResendCountdown(60);
       setResendStatus('A new recovery code has been sent to your email.');
@@ -65,40 +92,41 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
   };
 
   const handleVerifyOtp = async () => {
-    if (otp.length < 6) {
+    if (isLoading || dialStatus === 'success') return;
+    const submittedOtp = otp;
+    if (submittedOtp.length < 6) {
       setError('Please enter the full 6-digit recovery code.');
       return;
     }
 
     setIsLoading(true);
     setError('');
+    setDialStatus('idle');
     setResendStatus('');
 
     try {
-      const res = await authApi.verifyOtp(email, otp, 'forgot-password');
+      const res = await authApi.verifyOtp(email, submittedOtp, 'forgot-password');
       setIsLoading(false);
-      navigation.navigate('NewPassword', {
-        email,
-        otpCode: otp,
-        verificationToken: res.verificationToken,
-      });
+      setDialStatus('success');
+      successTimerRef.current = setTimeout(() => {
+        if (!isMountedRef.current) return;
+        navigation.navigate('NewPassword', {
+          email,
+          otpCode: submittedOtp,
+          verificationToken: res.verificationToken,
+        });
+      }, 1050);
     } catch (err: any) {
       setIsLoading(false);
       setError(err.message || 'Recovery code verification failed. Please try again.');
+      setDialStatus('error');
+      setErrorTrigger((n) => n + 1);
     }
   };
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.keyboardContainer}
-      >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-        >
+      <KeyboardAwareScrollView contentContainerStyle={styles.scrollContent}>
           <View style={styles.contentWrapper}>
             {/* Top Navigation Row */}
             <View style={styles.topRow}>
@@ -132,6 +160,13 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
                 <Text style={styles.expiryText}>Code expires in 5 minutes</Text>
               </View>
 
+              <View style={styles.inboxHintRow}>
+                <Ionicons name="mail-unread-outline" size={13} color="#94A3B8" style={styles.inboxHintIcon} />
+                <Text style={styles.inboxHintText}>
+                  If you don't see the email in your Inbox, check your Spam or Promotions folder.
+                </Text>
+              </View>
+
               {resendStatus ? (
                 <View style={styles.statusBox}>
                   <Ionicons name="checkmark-circle" size={14} color={colors.success} />
@@ -145,8 +180,16 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
                 onChangeText={(code) => {
                   setOtp(code);
                   if (error) setError('');
+                  if (dialStatus === 'error') setDialStatus('idle');
                 }}
                 error={error}
+                status={dialStatus}
+                errorTrigger={errorTrigger}
+                onErrorAnimationEnd={() => {
+                  setOtp('');
+                  setDialStatus((prev) => (prev === 'error' ? 'idle' : prev));
+                }}
+                editable={!isLoading}
               />
 
               <Button
@@ -155,14 +198,21 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
                 variant="primary"
                 size="lg"
                 loading={isLoading}
-                disabled={otp.length < 6}
+                disabled={otp.length < 6 || dialStatus === 'success'}
                 style={styles.verifyBtn}
               />
 
               {/* Resend Countdown */}
               <View style={styles.resendContainer}>
                 {canResend ? (
-                  <TouchableOpacity onPress={handleResend} style={styles.resendBtn}>
+                  <TouchableOpacity
+                    onPress={handleResend}
+                    disabled={isLoading || dialStatus === 'success'}
+                    style={[
+                      styles.resendBtn,
+                      (isLoading || dialStatus === 'success') && { opacity: 0.45 },
+                    ]}
+                  >
                     <Text style={styles.resendActiveText}>Resend Code</Text>
                   </TouchableOpacity>
                 ) : (
@@ -179,8 +229,7 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
               </View>
             </View>
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAwareScrollView>
     </SafeAreaView>
   );
 };
@@ -188,7 +237,7 @@ export const ResetPasswordOtpScreen: React.FC<Props> = ({ navigation, route }) =
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#070A0F',
+    backgroundColor: colors.background,
   },
   keyboardContainer: {
     flex: 1,
@@ -216,9 +265,9 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 12,
-    backgroundColor: '#111622',
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: colors.surfaceBorder,
     alignItems: 'center',
     justifyContent: 'center',
     ...shadows.subtle,
@@ -236,11 +285,11 @@ const styles = StyleSheet.create({
   },
   card: {
     width: '100%',
-    backgroundColor: '#111622',
-    borderRadius: 20,
+    backgroundColor: colors.backgroundElevated,
+    borderRadius: 24,
     padding: 24,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: colors.surfaceBorder,
     alignItems: 'center',
     ...shadows.card,
   },
@@ -248,7 +297,9 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: '#161F2E',
+    backgroundColor: colors.neonGreenMuted,
+    borderWidth: 1,
+    borderColor: 'rgba(95, 242, 24, 0.3)',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 14,
@@ -269,7 +320,7 @@ const styles = StyleSheet.create({
   emailHighlight: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#00FF87',
+    color: colors.neonGreen,
     marginTop: 2,
     marginBottom: 12,
     textAlign: 'center',
@@ -277,12 +328,12 @@ const styles = StyleSheet.create({
   expiryBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFF7ED',
+    backgroundColor: 'rgba(255, 212, 71, 0.12)',
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#FED7AA',
+    borderColor: 'rgba(255, 212, 71, 0.34)',
     marginBottom: 8,
   },
   expiryText: {
@@ -291,15 +342,38 @@ const styles = StyleSheet.create({
     color: colors.accentOrange,
     marginLeft: 5,
   },
+  inboxHintRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    marginTop: 2,
+    marginBottom: 10,
+    width: '100%',
+  },
+  inboxHintIcon: {
+    marginTop: 1,
+    marginRight: 7,
+  },
+  inboxHintText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: '#94A3B8',
+    lineHeight: 16,
+  },
   statusBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F0FDF4',
+    backgroundColor: 'rgba(95, 242, 24, 0.1)',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#BBF7D0',
+    borderColor: 'rgba(95, 242, 24, 0.35)',
     marginBottom: 10,
   },
   statusText: {

@@ -65,7 +65,7 @@ check('2. Leaderboard & Profile remove zone count labels while Territory renders
 });
 
 check('3. TerritoryScreen fetches territory leaderboard and wires topRankedUserId & unmount-safe focus props', () => {
-  assert(territoryScreenSrc.includes('territoryApi.getLeaderboard()'));
+  assert(territoryScreenSrc.includes('territoryApi.getLeaderboard('));
   assert(territoryScreenSrc.includes('topRankedUserId={topRankedUserId}'));
   assert(territoryScreenSrc.includes('isScreenFocused={isScreenFocused}'));
   assert(territoryScreenSrc.includes('cameraSequenceTrigger={cameraSequenceTrigger}'));
@@ -148,6 +148,11 @@ check('7. Mobile auth screens and API never display Development Mode cards or OT
     assert(!src.includes('devOtp'), `${relPath} must never forward or render devOtp`);
     assert(!src.includes('isDevMock'), `${relPath} must never use isDevMock`);
   }
+  const verifyOtpSrc = fs.readFileSync(path.join(__dirname, '../src/screens/auth/VerifyEmailOtpScreen.tsx'), 'utf8');
+  const resetOtpSrc = fs.readFileSync(path.join(__dirname, '../src/screens/auth/ResetPasswordOtpScreen.tsx'), 'utf8');
+  const expectedHint = "If you don't see the email in your Inbox, check your Spam or Promotions folder.";
+  assert(verifyOtpSrc.includes(expectedHint), 'VerifyEmailOtpScreen must include Spam/Promotions inbox hint');
+  assert(resetOtpSrc.includes(expectedHint), 'ResetPasswordOtpScreen must include Spam/Promotions inbox hint');
 });
 
 console.log(`\n====================================`);

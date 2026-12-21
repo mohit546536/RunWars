@@ -12,13 +12,12 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
-import { CompositeScreenProps } from '@react-navigation/native';
+import { CompositeScreenProps, useFocusEffect } from '@react-navigation/native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { MainTabParamList, RootStackParamList } from '../../types/navigation';
 import { colors, shadows } from '../../theme/colors';
 import { PlayerAvatar, getInitialsFromName } from '../../components/PlayerAvatar';
 import { GlowingCard } from '../../components/GlowingCard';
-import { RankBadge, RANK_TIER_CONFIG, RankTier } from '../../components/RankBadge';
 import {
   leaderboardApi,
   territoryApi,
@@ -33,9 +32,7 @@ type Props = CompositeScreenProps<
   NativeStackScreenProps<RootStackParamList>
 >;
 
-type LeaderboardTab = 'allTime' | 'weekly' | 'territory';
-
-const RANK_TIERS: RankTier[] = ['E', 'D', 'C', 'B', 'A', 'S'];
+type LeaderboardTab = 'today' | 'territory';
 
 interface PodiumRunner {
   rank: number;
@@ -54,36 +51,66 @@ export const LeaderboardScreen: React.FC<Props> = () => {
   const { width: windowWidth } = useWindowDimensions();
   const isDesktop = windowWidth >= 768;
 
-  const [activeTab, setActiveTab] = useState<LeaderboardTab>('territory');
-  const [selectedTier, setSelectedTier] = useState<RankTier>('B');
-  const [runners, setRunners] = useState<LeaderboardRunner[]>([]);
-  const [territoryRunners, setTerritoryRunners] = useState<TerritoryLeaderboardRunner[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<LeaderboardTab>('today');
+  const initialTodayCache = React.useMemo(() => leaderboardApi.peekCachedTodayLeaderboard(), []);
+  const initialTerritoryCache = React.useMemo(() => territoryApi.peekCachedLeaderboard(), []);
+
+  const [todayRunners, setTodayRunners] = useState<LeaderboardRunner[]>(
+    () => initialTodayCache?.data ?? []
+  );
+  const [territoryRunners, setTerritoryRunners] = useState<TerritoryLeaderboardRunner[]>(
+    () => initialTerritoryCache?.data ?? []
+  );
+  const [loadedTabs, setLoadedTabs] = useState<{ today: boolean; territory: boolean }>(() => ({
+    today: Boolean(initialTodayCache),
+    territory: Boolean(initialTerritoryCache),
+  }));
+  const [isLoading, setIsLoading] = useState(() => !initialTodayCache);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [error, setError] = useState('');
+  const [errorByTab, setErrorByTab] = useState<{ today: string; territory: string }>({
+    today: '',
+    territory: '',
+  });
 
   const requestSeqRef = useRef(0);
+  const loadedTabsRef = useRef(loadedTabs);
+  loadedTabsRef.current = loadedTabs;
 
   const fetchRankings = useCallback(
-    async (tabToLoad: LeaderboardTab = activeTab) => {
+    async (tabToLoad: LeaderboardTab = activeTab, forceRefresh = false) => {
       const seq = ++requestSeqRef.current;
-      setError('');
+      const alreadyLoaded = loadedTabsRef.current[tabToLoad];
+      const readOpts = forceRefresh ? { forceRefresh: true } : undefined;
+
+      if (!alreadyLoaded && !forceRefresh) {
+        setIsLoading(true);
+      }
+      setErrorByTab((prev) => (prev[tabToLoad] ? { ...prev, [tabToLoad]: '' } : prev));
+
       try {
         if (tabToLoad === 'territory') {
-          const tData = await territoryApi.getLeaderboard();
+          const tData = await territoryApi.getLeaderboard(readOpts);
           if (seq === requestSeqRef.current) {
             setTerritoryRunners(Array.isArray(tData) ? tData : []);
+            setLoadedTabs((prev) => (prev.territory ? prev : { ...prev, territory: true }));
           }
         } else {
-          const data = await leaderboardApi.getLeaderboard(tabToLoad);
+          const data = await leaderboardApi.getTodayLeaderboard(readOpts);
           if (seq === requestSeqRef.current) {
-            setRunners(Array.isArray(data) ? data : []);
+            setTodayRunners(Array.isArray(data) ? data : []);
+            setLoadedTabs((prev) => (prev.today ? prev : { ...prev, today: true }));
           }
         }
       } catch (err: any) {
         if (seq === requestSeqRef.current) {
           console.warn('[Leaderboard] Fetch error:', err);
-          setError(err?.message || 'Unable to load leaderboard. Please check your connection.');
+          if (!loadedTabsRef.current[tabToLoad]) {
+            setErrorByTab((prev) => ({
+              ...prev,
+              [tabToLoad]:
+                err?.message || 'Unable to load leaderboard. Please check your connection.',
+            }));
+          }
         }
       } finally {
         if (seq === requestSeqRef.current) {
@@ -95,27 +122,36 @@ export const LeaderboardScreen: React.FC<Props> = () => {
     [activeTab]
   );
 
-  useEffect(() => {
-    setIsLoading(true);
-    fetchRankings(activeTab);
-  }, [activeTab, fetchRankings]);
+  useFocusEffect(
+    useCallback(() => {
+      // Keep already-fetched tab data visible (stale-while-revalidate) while honoring TTL & post-mutation invalidation
+      if (loadedTabsRef.current[activeTab]) {
+        setIsLoading(false);
+      }
+      fetchRankings(activeTab, false);
+    }, [activeTab, fetchRankings])
+  );
 
   const onRefresh = () => {
     setIsRefreshing(true);
-    fetchRankings(activeTab);
+    fetchRankings(activeTab, true);
   };
 
   const handleRetry = () => {
-    setIsLoading(true);
-    fetchRankings(activeTab);
+    setIsLoading(!loadedTabsRef.current[activeTab]);
+    fetchRankings(activeTab, true);
   };
+
+  const error = errorByTab[activeTab];
+  const isCurrentTabLoading =
+    (!loadedTabs[activeTab] && !error) || (isLoading && !loadedTabs[activeTab]);
 
   const currentUserId = user?.id || user?._id;
   const normalizedTerritoryRunners = React.useMemo(
     () => sortAndRankTerritoryLeaderboard(territoryRunners),
     [territoryRunners]
   );
-  const activeList = activeTab === 'territory' ? normalizedTerritoryRunners : runners;
+  const activeList = activeTab === 'territory' ? normalizedTerritoryRunners : todayRunners;
 
   const toPodiumRunner = (item: any | undefined, fallbackRank: number): PodiumRunner | undefined => {
     if (!item) return undefined;
@@ -150,7 +186,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
 
   const currentUserDistance =
     activeTab !== 'territory' && currentUserId
-      ? runners.find((r) => String(r.userId) === String(currentUserId))
+      ? todayRunners.find((r) => String(r.userId) === String(currentUserId))
       : undefined;
 
   const currentUserEntry = activeTab === 'territory' ? currentUserTerritory : currentUserDistance;
@@ -163,22 +199,14 @@ export const LeaderboardScreen: React.FC<Props> = () => {
           'No claimed territory scores are recorded yet. Complete valid GPS runs to capture sectors and appear on the leaderboard.',
       };
     }
-    if (activeTab === 'weekly') {
-      return {
-        title: 'No Weekly Runs Yet',
-        subtitle:
-          'No verified runs have been recorded this week. Start a run to claim the weekly lead.',
-      };
-    }
     return {
-      title: 'No Rankings Available',
+      title: 'No Runs Completed Today',
       subtitle:
-        'No verified running activities have been recorded yet. Complete a run to rank on the leaderboard.',
+        'No verified runners have completed a run today (IST). Complete a run to take the daily lead.',
     };
   };
 
   const emptyCopy = getEmptyCopy();
-  const inspectedTier = RANK_TIER_CONFIG[selectedTier];
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
@@ -189,72 +217,67 @@ export const LeaderboardScreen: React.FC<Props> = () => {
           <RefreshControl
             refreshing={isRefreshing}
             onRefresh={onRefresh}
-            tintColor={colors.neonCyan}
-            colors={[colors.neonCyan]}
+            tintColor={colors.neonGreen}
+            colors={[colors.neonGreen]}
           />
         }
       >
         <View style={[styles.containerWrapper, isDesktop && styles.containerWrapperDesktop]}>
           {/* A. Header */}
           <View style={styles.header}>
-            <Text style={styles.headerTitle}>LEADERBOARD</Text>
-            <Text style={styles.headerSubtitle}>Global Dominance Rankings</Text>
+            <View style={styles.headerTitleRow}>
+              <Ionicons name="trophy" size={22} color={colors.gold} />
+              <Text style={styles.headerTitle}>LEADERBOARD</Text>
+            </View>
+            <Text style={styles.headerSubtitle}>
+              {activeTab === 'territory'
+                ? 'Territory Area Rankings'
+                : "Today's Distance Rankings (IST)"}
+            </Text>
           </View>
 
-          {/* Supported Ranking Filter Tabs (with Reference Cyan Dot Underline) */}
+          {/* Pill Segmented Filter Tabs */}
           <View style={styles.tabRow}>
             {(
               [
-                { key: 'allTime', label: 'Global' },
-                { key: 'weekly', label: 'Weekly Sprint' },
-                { key: 'territory', label: 'Territory' },
-              ] as { key: LeaderboardTab; label: string }[]
+                {
+                  key: 'today',
+                  label: 'Today',
+                  accessibilityLabel: 'Today distance leaderboard',
+                },
+                {
+                  key: 'territory',
+                  label: 'Territory',
+                  accessibilityLabel: 'Territory area leaderboard',
+                },
+              ] as { key: LeaderboardTab; label: string; accessibilityLabel: string }[]
             ).map((tab) => {
               const isActive = activeTab === tab.key;
               return (
                 <TouchableOpacity
                   key={tab.key}
-                  style={styles.tabBtn}
+                  accessibilityRole="tab"
+                  accessibilityLabel={tab.accessibilityLabel}
+                  accessibilityState={{ selected: isActive }}
+                  style={[styles.tabBtn, isActive && styles.tabBtnActive]}
                   onPress={() => setActiveTab(tab.key)}
-                  activeOpacity={0.8}
+                  activeOpacity={0.82}
                 >
-                  <Text style={[styles.tabLabel, isActive && styles.tabLabelActive]}>
+                  <Text
+                    style={[styles.tabLabel, isActive && styles.tabLabelActive]}
+                    numberOfLines={1}
+                  >
                     {tab.label}
                   </Text>
-                  <View style={[styles.tabDot, isActive && styles.tabDotActive]} />
                 </TouchableOpacity>
               );
             })}
           </View>
 
-          {/* B. Rank Progression Visual Track (E -> S) */}
-          <View style={styles.progressionCard}>
-            <View style={styles.progressionTrackWrap}>
-              <View style={styles.progressionLine} />
-              <View style={styles.progressionBadgesRow}>
-                {RANK_TIERS.map((tier) => (
-                  <RankBadge
-                    key={tier}
-                    tier={tier}
-                    size={tier === selectedTier ? 42 : 34}
-                    active={tier === selectedTier}
-                    onPress={() => setSelectedTier(tier)}
-                  />
-                ))}
-              </View>
-            </View>
-            <Text style={[styles.tierCaption, { color: inspectedTier.color }]}>
-              {inspectedTier.label} •{' '}
-              <Text style={styles.tierCaptionSub}>
-                {inspectedTier.subtitle} (Visual tier categories)
-              </Text>
-            </Text>
-          </View>
-
           {/* Loading / Error / Empty / Real Data States */}
-          {isLoading ? (
+          {isCurrentTabLoading ? (
             <View style={styles.loadingContainer}>
-              <ActivityIndicator size="large" color={colors.neonCyan} />
+              <ActivityIndicator size="large" color={colors.neonGreen} />
               <Text style={styles.loadingText}>Syncing live rankings...</Text>
             </View>
           ) : error ? (
@@ -269,9 +292,9 @@ export const LeaderboardScreen: React.FC<Props> = () => {
               </TouchableOpacity>
             </GlowingCard>
           ) : activeList.length === 0 ? (
-            <GlowingCard glow="cyan" style={styles.stateCard}>
+            <GlowingCard glow="green" style={styles.stateCard}>
               <View style={styles.stateIconWrap}>
-                <Ionicons name="podium-outline" size={30} color={colors.neonCyan} />
+                <Ionicons name="podium-outline" size={30} color={colors.neonGreen} />
               </View>
               <Text style={styles.errorTitle}>{emptyCopy.title}</Text>
               <Text style={styles.errorSubtitle}>{emptyCopy.subtitle}</Text>
@@ -355,7 +378,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
 
               {/* Highlighted Current Authenticated Player Standing */}
               {user && (
-                <GlowingCard glow="cyan" style={styles.currentUserCard}>
+                <GlowingCard glow="green" style={styles.currentUserCard}>
                   <View style={styles.userCardLeft}>
                     <Text style={styles.currentUserRank}>
                       {currentUserEntry ? `#${currentUserEntry.rank}` : '#--'}
@@ -365,7 +388,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                       avatarUrl={user.avatarUrl}
                       gender={user.gender}
                       size={40}
-                      tone="cyan"
+                      tone="green"
                     />
                     <View style={styles.userInfoCol}>
                       <View style={styles.userNameRow}>
@@ -391,7 +414,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                               } • ${currentUserDistance.totalDistanceKm.toFixed(2)} km`
                             : user.privacySettings?.showInLeaderboards === false
                               ? 'Hidden in privacy settings'
-                              : '0 Runs • 0.00 km'}
+                              : 'No runs today yet'}
                       </Text>
                     </View>
                   </View>
@@ -438,14 +461,14 @@ export const LeaderboardScreen: React.FC<Props> = () => {
 
                     return (
                       <View
-                        key={item.userId || idx}
+                        key={`${activeTab}-${item.userId || idx}`}
                         style={[styles.runnerRowCard, isCurrent && styles.runnerRowCardActive]}
                       >
                         <Text
                           style={[
                             styles.rowRankNum,
                             isTopThree && { color: pillBgOverride },
-                            isCurrent && { color: colors.neonCyan },
+                            isCurrent && { color: colors.neonGreen },
                           ]}
                         >
                           {rankNum}
@@ -456,13 +479,13 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                           avatarUrl={item.avatarUrl}
                           gender={item.gender}
                           size={38}
-                          tone={isCurrent ? 'cyan' : isTopThree ? 'gold' : 'purple'}
+                          tone={isCurrent ? 'green' : isTopThree ? 'gold' : 'purple'}
                         />
 
                         <View style={styles.rowInfo}>
                           <View style={styles.nameWithBadge}>
                             <Text
-                              style={[styles.rowName, isCurrent && { color: colors.neonCyan }]}
+                              style={[styles.rowName, isCurrent && { color: colors.neonGreen }]}
                               numberOfLines={1}
                             >
                               {item.name || item.username}
@@ -489,7 +512,7 @@ export const LeaderboardScreen: React.FC<Props> = () => {
                             style={[
                               styles.rowRankPillText,
                               isTopThree && { color: pillBgOverride },
-                              isCurrent && { color: '#070B1B' },
+                              isCurrent && { color: '#050708' },
                             ]}
                           >
                             #{rankNum}
@@ -533,6 +556,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 14,
   },
+  headerTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   headerTitle: {
     fontSize: 22,
     fontWeight: '900',
@@ -547,75 +575,33 @@ const styles = StyleSheet.create({
   },
   tabRow: {
     flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    padding: 4,
     marginBottom: 18,
-    gap: 26,
   },
   tabBtn: {
+    flex: 1,
     alignItems: 'center',
-    paddingVertical: 4,
+    justifyContent: 'center',
+    paddingVertical: 9,
+    paddingHorizontal: 6,
+    borderRadius: 999,
+  },
+  tabBtnActive: {
+    backgroundColor: colors.neonGreen,
+    ...shadows.greenGlow,
   },
   tabLabel: {
-    fontSize: 13.5,
+    fontSize: 12.5,
     fontWeight: '700',
     color: colors.textSecondary,
   },
   tabLabelActive: {
-    color: colors.neonCyan,
-    fontWeight: '800',
-  },
-  tabDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: 'transparent',
-    marginTop: 5,
-  },
-  tabDotActive: {
-    backgroundColor: colors.neonCyan,
-    shadowColor: colors.neonCyan,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.9,
-    shadowRadius: 6,
-  },
-  progressionCard: {
-    backgroundColor: colors.backgroundElevated,
-    borderRadius: 20,
-    paddingVertical: 14,
-    paddingHorizontal: 12,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    marginBottom: 22,
-    alignItems: 'center',
-  },
-  progressionTrackWrap: {
-    width: '100%',
-    justifyContent: 'center',
-    position: 'relative',
-    marginBottom: 10,
-  },
-  progressionLine: {
-    position: 'absolute',
-    left: 26,
-    right: 26,
-    height: 2,
-    backgroundColor: '#24315E',
-  },
-  progressionBadgesRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 4,
-  },
-  tierCaption: {
-    fontSize: 11,
-    fontWeight: '800',
-    textAlign: 'center',
-  },
-  tierCaptionSub: {
-    color: colors.textSecondary,
-    fontWeight: '600',
+    color: colors.textInverse,
+    fontWeight: '900',
   },
   loadingContainer: {
     paddingVertical: 56,
@@ -637,7 +623,7 @@ const styles = StyleSheet.create({
     borderRadius: 29,
     backgroundColor: colors.backgroundElevated,
     borderWidth: 1,
-    borderColor: 'rgba(39, 232, 255, 0.38)',
+    borderColor: 'rgba(95, 242, 24, 0.36)',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -657,14 +643,14 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   retryBtn: {
-    backgroundColor: colors.neonCyan,
+    backgroundColor: colors.neonGreen,
     paddingHorizontal: 22,
     paddingVertical: 10,
-    borderRadius: 14,
-    ...shadows.cyanGlow,
+    borderRadius: 999,
+    ...shadows.greenGlow,
   },
   retryBtnText: {
-    color: '#070B1B',
+    color: '#050708',
     fontWeight: '900',
     fontSize: 13,
   },
@@ -727,7 +713,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#101A3B',
+    backgroundColor: '#0F180D',
     borderRadius: 18,
     padding: 14,
     marginBottom: 14,
@@ -741,7 +727,7 @@ const styles = StyleSheet.create({
   currentUserRank: {
     fontSize: 16,
     fontWeight: '900',
-    color: colors.neonCyan,
+    color: colors.neonGreen,
     minWidth: 32,
   },
   userInfoCol: {
@@ -760,7 +746,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   youPill: {
-    backgroundColor: colors.neonCyan,
+    backgroundColor: colors.neonGreen,
     borderRadius: 6,
     paddingHorizontal: 6,
     paddingVertical: 1,
@@ -768,7 +754,7 @@ const styles = StyleSheet.create({
   youPillText: {
     fontSize: 9,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
   userMetaText: {
     fontSize: 11,
@@ -778,7 +764,7 @@ const styles = StyleSheet.create({
   currentUserScore: {
     fontSize: 14,
     fontWeight: '900',
-    color: colors.neonCyan,
+    color: colors.neonGreen,
   },
   // Remaining Runners List
   runnerList: {
@@ -795,8 +781,8 @@ const styles = StyleSheet.create({
     borderColor: colors.surfaceBorder,
   },
   runnerRowCardActive: {
-    borderColor: colors.neonCyan,
-    backgroundColor: '#112247',
+    borderColor: colors.neonGreen,
+    backgroundColor: '#0F190D',
   },
   rowRankNum: {
     fontSize: 14,
@@ -821,7 +807,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   youSmallPill: {
-    backgroundColor: colors.neonCyan,
+    backgroundColor: colors.neonGreen,
     borderRadius: 5,
     paddingHorizontal: 5,
     paddingVertical: 1,
@@ -829,7 +815,7 @@ const styles = StyleSheet.create({
   youSmallText: {
     fontSize: 8.5,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
   rowMeta: {
     fontSize: 11,
@@ -841,20 +827,20 @@ const styles = StyleSheet.create({
     minWidth: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(167, 107, 255, 0.16)',
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
     borderWidth: 1.5,
-    borderColor: colors.purple,
+    borderColor: colors.surfaceBorder,
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 6,
   },
   rowRankPillActive: {
-    backgroundColor: colors.neonCyan,
-    borderColor: colors.neonCyan,
+    backgroundColor: colors.neonGreen,
+    borderColor: colors.neonGreen,
   },
   rowRankPillText: {
     fontSize: 11.5,
     fontWeight: '900',
-    color: '#E9D5FF',
+    color: '#D7E0E3',
   },
 });

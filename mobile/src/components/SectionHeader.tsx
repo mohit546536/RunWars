@@ -15,7 +15,7 @@ interface SectionHeaderProps {
 export const SectionHeader: React.FC<SectionHeaderProps> = ({
   title,
   subtitle,
-  accentColor = colors.neonCyan,
+  accentColor = colors.neonGreen,
   actionLabel,
   onActionPress,
   rightText,

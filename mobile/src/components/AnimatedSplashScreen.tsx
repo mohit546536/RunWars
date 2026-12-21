@@ -12,15 +12,17 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '../theme/colors';
 
-const RUNWARS_SPLASH_LOGO = require('../../assets/runwars-splash-logo.png');
+const RUNWARS_RUNNER_EMBLEM = require('../../assets/images/runwars-neon-runner-logo.jpg');
+const SPLASH_RUNNER_BG = require('../../assets/images/splash-runner-bg.jpg');
 
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+const MIN_SPLASH_VISIBLE_MS = 2600;
 const MAX_AUTH_WAIT_MS = 4500;
 
 interface AnimatedSplashScreenProps {
   /**
    * Signals that local session/initialization is settled so exit transition may proceed
-   * once the ~2s brand reveal finishes. Slow or offline networks never block `isAppReady`.
+   * once the minimum brand reveal duration finishes. Slow or offline networks never block `isAppReady`.
    */
   isAppReady: boolean;
   onFinish: () => void;
@@ -34,38 +36,58 @@ export const AnimatedSplashScreen: React.FC<AnimatedSplashScreenProps> = ({
   const insets = useSafeAreaInsets();
   const minDimension = Math.min(width || 360, height || 760);
 
-  const logoSize = Math.round(Math.min(Math.max(minDimension * 0.3, 110), 152));
-  const glowSize = Math.round(logoSize * 1.75);
-  const titleSize = Math.round(Math.min(Math.max(minDimension * 0.084, 28), 38));
+  const emblemSize = Math.round(Math.min(Math.max(minDimension * 0.62, 200), 268));
+  const glowSize = Math.round(emblemSize * 0.92);
+  const titleSize = Math.round(Math.min(Math.max(minDimension * 0.115, 38), 52));
 
   const [revealCompleted, setRevealCompleted] = useState(false);
   const [forceReady, setForceReady] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
   const exitStartedRef = useRef(false);
 
-  // Hardware-accelerated transform/opacity animated values inspired by Jitter Square Logo
   const containerOpacity = useRef(new Animated.Value(1)).current;
   const lockupTranslateY = useRef(new Animated.Value(10)).current;
   const lockupExitScale = useRef(new Animated.Value(1)).current;
 
   const glowOpacity = useRef(new Animated.Value(0)).current;
-  const glowScale = useRef(new Animated.Value(0.68)).current;
+  const glowScale = useRef(new Animated.Value(0.75)).current;
 
   const logoOpacity = useRef(new Animated.Value(0.25)).current;
-  const logoScale = useRef(new Animated.Value(0.76)).current;
+  const logoScale = useRef(new Animated.Value(0.82)).current;
 
   const titleOpacity = useRef(new Animated.Value(0)).current;
-  const titleTranslateY = useRef(new Animated.Value(18)).current;
+  const titleTranslateY = useRef(new Animated.Value(14)).current;
 
-  // Step 1-3 + Brief Hold (~1660ms before transition)
+  const progressAnim = useRef(new Animated.Value(0.1)).current;
+
   useEffect(() => {
+    let revealDone = false;
+    let minDurationDone = false;
+    const maybeCompleteReveal = () => {
+      if (revealDone && minDurationDone) {
+        setRevealCompleted(true);
+      }
+    };
+
+    const minVisibleTimer = setTimeout(() => {
+      minDurationDone = true;
+      maybeCompleteReveal();
+    }, MIN_SPLASH_VISIBLE_MS);
+
     const authCapTimer = setTimeout(() => {
       setForceReady(true);
     }, MAX_AUTH_WAIT_MS);
 
+    const progressTimer = Animated.timing(progressAnim, {
+      toValue: 0.92,
+      duration: MIN_SPLASH_VISIBLE_MS - 120,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    });
+    progressTimer.start();
+
     const sequence = Animated.sequence([
       Animated.parallel([
-        // Ambient brand luminance behind logo (no grids or placeholder rings)
         Animated.timing(glowOpacity, {
           toValue: 1,
           duration: 500,
@@ -80,18 +102,16 @@ export const AnimatedSplashScreen: React.FC<AnimatedSplashScreenProps> = ({
           easing: Easing.bezier(0.16, 1, 0.3, 1),
           useNativeDriver: USE_NATIVE_DRIVER,
         }),
-
-        // Step 2: Logo opacity + smooth Jitter scale-up with subtle overshoot/settle
         Animated.timing(logoOpacity, {
           toValue: 1,
-          duration: 240,
+          duration: 260,
           delay: 0,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: USE_NATIVE_DRIVER,
         }),
         Animated.sequence([
           Animated.timing(logoScale, {
-            toValue: 1.06,
+            toValue: 1.04,
             duration: 460,
             delay: 0,
             easing: Easing.bezier(0.16, 1, 0.3, 1),
@@ -104,41 +124,40 @@ export const AnimatedSplashScreen: React.FC<AnimatedSplashScreenProps> = ({
             useNativeDriver: USE_NATIVE_DRIVER,
           }),
         ]),
-
-        // Step 3: Centered lockup balance & smooth "RunWars" wordmark rise below logo
         Animated.timing(lockupTranslateY, {
           toValue: 0,
-          duration: 520,
-          delay: 680,
+          duration: 500,
+          delay: 480,
           easing: Easing.bezier(0.22, 1, 0.36, 1),
           useNativeDriver: USE_NATIVE_DRIVER,
         }),
         Animated.timing(titleOpacity, {
           toValue: 1,
-          duration: 440,
-          delay: 700,
+          duration: 420,
+          delay: 520,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: USE_NATIVE_DRIVER,
         }),
         Animated.timing(titleTranslateY, {
           toValue: 0,
-          duration: 500,
-          delay: 700,
+          duration: 460,
+          delay: 520,
           easing: Easing.bezier(0.22, 1, 0.36, 1),
           useNativeDriver: USE_NATIVE_DRIVER,
         }),
       ]),
-
-      // Brief balanced hold displaying completed logo + RunWars name (~460ms)
-      Animated.delay(460),
+      Animated.delay(1620),
     ]);
 
     sequence.start(() => {
-      setRevealCompleted(true);
+      revealDone = true;
+      maybeCompleteReveal();
     });
 
     return () => {
+      clearTimeout(minVisibleTimer);
       clearTimeout(authCapTimer);
+      progressTimer.stop();
       sequence.stop();
     };
   }, [
@@ -147,11 +166,11 @@ export const AnimatedSplashScreen: React.FC<AnimatedSplashScreenProps> = ({
     lockupTranslateY,
     logoOpacity,
     logoScale,
+    progressAnim,
     titleOpacity,
     titleTranslateY,
   ]);
 
-  // Step 4: Smoothly transition into main app without flash once reveal & init finish
   useEffect(() => {
     if (!revealCompleted || (!isAppReady && !forceReady) || exitStartedRef.current) {
       return;
@@ -159,6 +178,12 @@ export const AnimatedSplashScreen: React.FC<AnimatedSplashScreenProps> = ({
 
     exitStartedRef.current = true;
     setIsExiting(true);
+
+    Animated.timing(progressAnim, {
+      toValue: 1,
+      duration: 180,
+      useNativeDriver: false,
+    }).start();
 
     const exitAnim = Animated.parallel([
       Animated.timing(containerOpacity, {
@@ -180,97 +205,132 @@ export const AnimatedSplashScreen: React.FC<AnimatedSplashScreenProps> = ({
         onFinish();
       }
     });
-  }, [revealCompleted, isAppReady, forceReady, containerOpacity, lockupExitScale, onFinish]);
+  }, [
+    revealCompleted,
+    isAppReady,
+    forceReady,
+    containerOpacity,
+    lockupExitScale,
+    onFinish,
+    progressAnim,
+  ]);
+
+  const progressWidth = progressAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+  });
 
   return (
     <Animated.View
       testID="animated-splash-screen"
       pointerEvents={isExiting ? 'none' : 'auto'}
-      style={[
-        styles.overlay,
-        {
-          opacity: containerOpacity,
-          paddingTop: insets.top,
-          paddingBottom: insets.bottom,
-          paddingLeft: insets.left + 24,
-          paddingRight: insets.right + 24,
-        },
-      ]}
+      style={[styles.overlay, { opacity: containerOpacity }]}
     >
-      <Animated.View
+      {/* Full-bleed atmospheric night-city runner street (pure black upper sky) */}
+      <Image
+        source={SPLASH_RUNNER_BG}
+        style={styles.bgImage}
+        resizeMode="cover"
+      />
+      {/* Subtle bottom fade only behind loader text so street glow stays vivid */}
+      <View style={styles.bgBottomVeil} pointerEvents="none" />
+
+      <View
         style={[
-          styles.centerLockup,
+          styles.contentShell,
           {
-            transform: [{ translateY: lockupTranslateY }, { scale: lockupExitScale }],
+            paddingTop: Math.max(insets.top + 18, 34),
+            paddingBottom: Math.max(insets.bottom + 20, 32),
+            paddingLeft: insets.left + 20,
+            paddingRight: insets.right + 20,
           },
         ]}
       >
-        <View
-          style={[
-            styles.logoStage,
-            {
-              width: logoSize,
-              height: logoSize,
-            },
-          ]}
-        >
-          {/* Soft atmospheric RunWars electric blue aura matching the brand */}
-          <Animated.View
-            style={[
-              styles.ambientGlow,
-              {
-                width: glowSize,
-                height: glowSize,
-                borderRadius: glowSize / 2,
-                opacity: glowOpacity,
-                transform: [{ scale: glowScale }],
-              },
-            ]}
-          />
-
-          <Animated.View
-            style={[
-              styles.logoWrapper,
-              {
-                width: logoSize,
-                height: logoSize,
-                opacity: logoOpacity,
-                transform: [{ scale: logoScale }],
-              },
-            ]}
-          >
-            <Image
-              source={RUNWARS_SPLASH_LOGO}
-              style={{ width: logoSize, height: logoSize }}
-              resizeMode="contain"
-              accessibilityLabel="RunWars Logo"
-            />
-          </Animated.View>
-        </View>
-
+        {/* Upper Neon-Green Runner Emblem + Wordmark Lockup */}
         <Animated.View
           style={[
-            styles.titleWrap,
+            styles.centerLockup,
             {
-              opacity: titleOpacity,
-              transform: [{ translateY: titleTranslateY }],
+              transform: [{ translateY: lockupTranslateY }, { scale: lockupExitScale }],
             },
           ]}
         >
-          <Text
+          <View
             style={[
-              styles.brandTitle,
+              styles.logoStage,
               {
-                fontSize: titleSize,
-                lineHeight: Math.round(titleSize * 1.18),
+                width: emblemSize,
+                height: emblemSize,
               },
             ]}
-            maxFontSizeMultiplier={1.2}
           >
-            RunWars
-          </Text>
+            {/* Subtle ambient green aura behind emblem */}
+            <Animated.View
+              style={[
+                styles.ambientGlow,
+                {
+                  width: glowSize,
+                  height: glowSize,
+                  borderRadius: glowSize / 2,
+                  opacity: glowOpacity,
+                  transform: [{ scale: glowScale }],
+                },
+              ]}
+            />
+
+            <Animated.View
+              style={[
+                styles.logoWrapper,
+                {
+                  width: emblemSize,
+                  height: emblemSize,
+                  opacity: logoOpacity,
+                  transform: [{ scale: logoScale }],
+                },
+              ]}
+            >
+              <Image
+                source={RUNWARS_RUNNER_EMBLEM}
+                style={{ width: emblemSize, height: emblemSize }}
+                resizeMode="contain"
+                accessibilityLabel="RunWars Runner Emblem"
+              />
+            </Animated.View>
+          </View>
+
+          <Animated.View
+            style={[
+              styles.titleWrap,
+              {
+                opacity: titleOpacity,
+                transform: [{ translateY: titleTranslateY }],
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.brandTitle,
+                {
+                  fontSize: titleSize,
+                  lineHeight: Math.round(titleSize * 1.08),
+                },
+              ]}
+              maxFontSizeMultiplier={1.2}
+            >
+              Run<Text style={styles.brandTitleAccent}>Wars</Text>
+            </Text>
+            <Text style={styles.tagline}>Run • Grow • Conquer</Text>
+          </Animated.View>
         </Animated.View>
-      </Animated.View>
+
+        {/* Bottom loading progress bar */}
+        <View style={styles.footerLoader}>
+          <Text style={styles.loadingText}>Loading your fitness world...</Text>
+          <View style={styles.progressTrack}>
+            <Animated.View style={[styles.progressFill, { width: progressWidth }]} />
+          </View>
+        </View>
+      </View>
     </Animated.View>
   );
 };
@@ -282,14 +342,31 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     left: 0,
-    backgroundColor: colors.background,
-    justifyContent: 'center',
-    alignItems: 'center',
+    backgroundColor: '#000000',
     zIndex: 999,
+  },
+  bgImage: {
+    ...StyleSheet.absoluteFill,
+    width: '100%',
+    height: '100%',
+  },
+  bgBottomVeil: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: '18%',
+    backgroundColor: 'rgba(0, 0, 0, 0.56)',
+  },
+  contentShell: {
+    flex: 1,
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
   centerLockup: {
     alignItems: 'center',
     justifyContent: 'center',
+    marginTop: 6,
   },
   logoStage: {
     alignItems: 'center',
@@ -298,24 +375,71 @@ const styles = StyleSheet.create({
   },
   ambientGlow: {
     position: 'absolute',
-    backgroundColor: 'rgba(57, 140, 255, 0.14)',
+    backgroundColor: 'rgba(95, 242, 24, 0.12)',
   },
   logoWrapper: {
     alignItems: 'center',
     justifyContent: 'center',
   },
   titleWrap: {
-    marginTop: 18,
+    marginTop: -12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   brandTitle: {
-    fontWeight: '800',
+    fontWeight: '900',
+    fontStyle: 'italic',
     color: '#FFFFFF',
-    letterSpacing: 1.1,
+    letterSpacing: 0.4,
     textAlign: 'center',
-    textShadowColor: 'rgba(57, 140, 255, 0.34)',
+    textShadowColor: 'rgba(0, 0, 0, 0.85)',
     textShadowOffset: { width: 0, height: 2 },
-    textShadowRadius: 12,
+    textShadowRadius: 10,
+  },
+  brandTitleAccent: {
+    color: colors.neonGreen,
+  },
+  tagline: {
+    marginTop: 6,
+    fontSize: 14,
+    fontWeight: '600',
+    fontStyle: 'italic',
+    color: '#E2E9EB',
+    letterSpacing: 1.4,
+    textAlign: 'center',
+    textShadowColor: 'rgba(0, 0, 0, 0.9)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
+  },
+  footerLoader: {
+    width: '100%',
+    maxWidth: 268,
+    alignItems: 'center',
+    gap: 10,
+  },
+  loadingText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#E0E8EA',
+    letterSpacing: 0.3,
+    textShadowColor: 'rgba(0, 0, 0, 0.9)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
+  },
+  progressTrack: {
+    width: '100%',
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 999,
+    backgroundColor: colors.neonGreen,
+    shadowColor: colors.neonGreen,
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.9,
+    shadowRadius: 8,
   },
 });

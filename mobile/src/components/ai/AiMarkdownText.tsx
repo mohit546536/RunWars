@@ -144,11 +144,11 @@ const styles = StyleSheet.create({
   paragraph: {
     fontSize: 14.5,
     lineHeight: 21,
-    color: '#0F172A',
+    color: '#E7EEEF',
   },
   heading: {
-    fontWeight: '700',
-    color: '#0F172A',
+    fontWeight: '800',
+    color: '#FFFFFF',
     marginTop: 4,
     marginBottom: 2,
   },
@@ -163,7 +163,7 @@ const styles = StyleSheet.create({
   h3: {
     fontSize: 14.5,
     lineHeight: 20,
-    color: '#0369A1',
+    color: '#5FF218',
   },
   listRow: {
     flexDirection: 'row',
@@ -174,33 +174,34 @@ const styles = StyleSheet.create({
     width: 14,
     fontSize: 15,
     lineHeight: 21,
-    color: '#0284C7',
+    color: '#5FF218',
     fontWeight: '700',
   },
   numberLabel: {
     width: 20,
     fontSize: 14,
     lineHeight: 21,
-    color: '#0284C7',
+    color: '#5FF218',
     fontWeight: '700',
   },
   listText: {
     flex: 1,
     fontSize: 14.5,
     lineHeight: 21,
-    color: '#0F172A',
+    color: '#E7EEEF',
   },
   bold: {
     fontWeight: '700',
-    color: '#0F172A',
+    color: '#FFFFFF',
   },
   italic: {
     fontStyle: 'italic',
+    color: '#CBD5D9',
   },
   inlineCode: {
     fontFamily: 'monospace',
     fontSize: 13,
-    backgroundColor: '#E2E8F0',
-    color: '#0369A1',
+    backgroundColor: '#1B2527',
+    color: '#7CFF24',
   },
 });

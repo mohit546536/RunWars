@@ -12,12 +12,14 @@ import {
   Modal,
   Alert,
   Animated,
+  Image,
   ScrollView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../types/navigation';
+import { colors, shadows } from '../../theme/colors';
 import { useAuth } from '../../context/AuthContext';
 import { aiApi } from '../../services/api';
 import {
@@ -32,16 +34,37 @@ import {
 } from '../../services/aiChatStorage';
 import { AiMarkdownText } from '../../components/ai/AiMarkdownText';
 
+const AI_COACH_HERO = require('../../../assets/images/ai-coach-hero.jpg');
+
 type Props = NativeStackScreenProps<RootStackParamList, 'AiCoach'>;
 
 const MAX_MESSAGE_LENGTH = 1500;
 
-const SUGGESTED_PROMPTS = [
-  'How can I improve my running stamina?',
-  'Create a beginner running plan.',
-  'How can I improve my running speed?',
-  'What should I eat before running?',
-  'Analyze my recent running progress.',
+const SUGGESTED_PROMPTS: Array<{
+  label: string;
+  prompt: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}> = [
+  {
+    label: 'Create a training plan',
+    prompt: 'Create a beginner running training plan.',
+    icon: 'calendar-outline',
+  },
+  {
+    label: 'Improve my running pace',
+    prompt: 'How can I improve my running pace and speed?',
+    icon: 'flash-outline',
+  },
+  {
+    label: 'Get fitness tips',
+    prompt: 'Share practical running stamina, nutrition, and recovery tips.',
+    icon: 'trophy-outline',
+  },
+  {
+    label: 'Track my progress',
+    prompt: 'Analyze my recent running progress.',
+    icon: 'analytics-outline',
+  },
 ];
 
 function formatTimeShort(timestamp: number): string {
@@ -101,7 +124,7 @@ const TypingIndicator: React.FC = () => {
   return (
     <View style={[styles.messageRow, styles.aiRow]}>
       <View style={styles.aiAvatar}>
-        <Ionicons name="sparkles" size={14} color="#0284C7" />
+        <Ionicons name="sparkles" size={14} color={colors.neonGreen} />
       </View>
       <View style={[styles.bubble, styles.aiBubble, styles.typingBubble]}>
         <Animated.View style={[styles.typingDot, { opacity: dot1 }]} />
@@ -456,7 +479,7 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
       <View style={[styles.messageRow, isUser ? styles.userRow : styles.aiRow]}>
         {!isUser && (
           <View style={styles.aiAvatar}>
-            <Ionicons name="sparkles" size={14} color="#0284C7" />
+            <Ionicons name="sparkles" size={14} color={colors.neonGreen} />
           </View>
         )}
         <View style={[styles.bubbleWrap, isUser && styles.userBubbleWrap]}>
@@ -480,23 +503,23 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom', 'left', 'right']}>
-      {/* Clean White Header */}
+      {/* Sleek Obsidian Header */}
       <View style={styles.header}>
         <TouchableOpacity
           onPress={() => navigation.goBack()}
           style={styles.headerIconBtn}
           accessibilityLabel="Go back"
         >
-          <Ionicons name="chevron-back" size={22} color="#0F172A" />
+          <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
         </TouchableOpacity>
 
         <View style={styles.headerCenter}>
           <View style={styles.headerTitleRow}>
             <Text style={styles.headerTitle} numberOfLines={1}>
-              AI Fitness Coach
+              AI Coach
             </Text>
             <View style={styles.geminiChip}>
-              <Ionicons name="sparkles" size={10} color="#0284C7" />
+              <Ionicons name="sparkles" size={10} color={colors.neonGreen} />
               <Text style={styles.geminiChipText}>Gemini</Text>
             </View>
           </View>
@@ -511,7 +534,7 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
             style={styles.headerIconBtn}
             accessibilityLabel="Previous chats"
           >
-            <Ionicons name="time-outline" size={21} color="#0F172A" />
+            <Ionicons name="time-outline" size={20} color="#FFFFFF" />
             {conversations.length > 0 && <View style={styles.historyDot} />}
           </TouchableOpacity>
 
@@ -520,7 +543,7 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
             style={[styles.headerIconBtn, styles.newChatBtn]}
             accessibilityLabel="Start new chat"
           >
-            <Ionicons name="create-outline" size={19} color="#0284C7" />
+            <Ionicons name="create-outline" size={19} color={colors.neonGreen} />
           </TouchableOpacity>
         </View>
       </View>
@@ -532,7 +555,7 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
       >
         {loadingStorage ? (
           <View style={styles.loadingState}>
-            <ActivityIndicator size="large" color="#0284C7" />
+            <ActivityIndicator size="large" color={colors.neonGreen} />
             <Text style={styles.loadingText}>Loading local conversations…</Text>
           </View>
         ) : !hasMessages ? (
@@ -542,35 +565,41 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
+            <View style={styles.heroBannerWrap}>
+              <Image
+                source={AI_COACH_HERO}
+                style={styles.heroBannerImg}
+                resizeMode="cover"
+              />
+            </View>
+
             <View style={styles.welcomeCard}>
-              <View style={styles.welcomeIconCircle}>
-                <Ionicons name="sparkles" size={28} color="#0284C7" />
-              </View>
-              <Text style={styles.welcomeHeading}>Hey {firstName}, ready to train?</Text>
+              <Text style={styles.welcomeHeading}>Hi {firstName}! 👋</Text>
               <Text style={styles.welcomeBody}>
-                I am your RunWars AI Fitness Coach. Ask me about stamina, pacing, workouts, nutrition, recovery, or your recent running progress.
+                How can I help you today? Ask about pacing, workouts, recovery, nutrition, or your recent runs.
               </Text>
               <View style={styles.localNotePill}>
-                <Ionicons name="phone-portrait-outline" size={13} color="#475569" />
+                <Ionicons name="phone-portrait-outline" size={13} color={colors.neonGreen} />
                 <Text style={styles.localNoteText}>
-                  Private & stored on this device only. Uninstalling or clearing app data may remove chat history.
+                  Private & stored on this device only.
                 </Text>
               </View>
             </View>
 
-            <Text style={styles.promptsHeading}>Suggested Questions</Text>
             <View style={styles.promptsList}>
-              {SUGGESTED_PROMPTS.map((prompt) => (
+              {SUGGESTED_PROMPTS.map((item) => (
                 <TouchableOpacity
-                  key={prompt}
+                  key={item.label}
                   style={styles.promptChip}
                   activeOpacity={0.78}
                   disabled={isSending}
-                  onPress={() => handleSend(prompt)}
+                  onPress={() => handleSend(item.prompt)}
                 >
-                  <Ionicons name="chatbubble-ellipses-outline" size={16} color="#0284C7" />
-                  <Text style={styles.promptChipText}>{prompt}</Text>
-                  <Ionicons name="arrow-up-circle-outline" size={18} color="#94A3B8" />
+                  <View style={styles.promptIconCircle}>
+                    <Ionicons name={item.icon} size={18} color={colors.neonGreen} />
+                  </View>
+                  <Text style={styles.promptChipText}>{item.label}</Text>
+                  <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
                 </TouchableOpacity>
               ))}
             </View>
@@ -639,8 +668,8 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
           <View style={styles.composerRow}>
             <TextInput
               style={styles.input}
-              placeholder="Ask your running coach..."
-              placeholderTextColor="#94A3B8"
+              placeholder="Ask anything..."
+              placeholderTextColor={colors.textMuted}
               value={inputText}
               onChangeText={setInputText}
               multiline
@@ -658,9 +687,9 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
               accessibilityLabel="Send message"
             >
               {isSending ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
+                <ActivityIndicator size="small" color="#050708" />
               ) : (
-                <Ionicons name="send" size={18} color="#FFFFFF" />
+                <Ionicons name="chevron-forward" size={20} color="#050708" />
               )}
             </TouchableOpacity>
           </View>
@@ -688,12 +717,12 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
                 onPress={() => setHistoryVisible(false)}
                 style={styles.headerIconBtn}
               >
-                <Ionicons name="close" size={22} color="#0F172A" />
+                <Ionicons name="close" size={22} color="#FFFFFF" />
               </TouchableOpacity>
             </View>
 
             <View style={styles.storageDisclaimerBox}>
-              <Ionicons name="information-circle-outline" size={16} color="#0369A1" />
+              <Ionicons name="information-circle-outline" size={16} color={colors.neonGreen} />
               <Text style={styles.storageDisclaimerText}>
                 Chats are never stored in the RunWars cloud database. Uninstalling the app or clearing app data may delete your local history.
               </Text>
@@ -704,13 +733,13 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
               onPress={handleNewChat}
               activeOpacity={0.82}
             >
-              <Ionicons name="add-circle-outline" size={18} color="#FFFFFF" />
+              <Ionicons name="add-circle-outline" size={18} color="#050708" />
               <Text style={styles.sheetNewChatText}>New Chat</Text>
             </TouchableOpacity>
 
             {conversations.length === 0 ? (
               <View style={styles.emptyHistory}>
-                <Ionicons name="chatbubbles-outline" size={34} color="#CBD5E1" />
+                <Ionicons name="chatbubbles-outline" size={34} color={colors.textMuted} />
                 <Text style={styles.emptyHistoryTitle}>No saved chats yet</Text>
                 <Text style={styles.emptyHistorySub}>
                   Start a conversation and it will automatically be saved on your phone.
@@ -734,7 +763,7 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
                         <Ionicons
                           name={isActive ? 'chatbubble' : 'chatbubble-outline'}
                           size={16}
-                          color={isActive ? '#0284C7' : '#64748B'}
+                          color={isActive ? colors.neonGreen : colors.textSecondary}
                         />
                       </View>
                       <View style={styles.historyInfo}>
@@ -750,14 +779,14 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
                         onPress={() => handleOpenRename(item)}
                         accessibilityLabel="Rename chat"
                       >
-                        <Ionicons name="pencil-outline" size={16} color="#475569" />
+                        <Ionicons name="pencil-outline" size={16} color={colors.textSecondary} />
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.rowActionBtn}
                         onPress={() => handleConfirmDeleteChat(item)}
                         accessibilityLabel="Delete chat"
                       >
-                        <Ionicons name="trash-outline" size={16} color="#DC2626" />
+                        <Ionicons name="trash-outline" size={16} color={colors.pink} />
                       </TouchableOpacity>
                     </TouchableOpacity>
                   );
@@ -771,7 +800,7 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
                 onPress={handleConfirmClearAll}
                 activeOpacity={0.8}
               >
-                <Ionicons name="trash-bin-outline" size={16} color="#DC2626" />
+                <Ionicons name="trash-bin-outline" size={16} color={colors.pink} />
                 <Text style={styles.clearAllText}>Clear All Chat History</Text>
               </TouchableOpacity>
             )}
@@ -832,16 +861,16 @@ const styles = StyleSheet.create({
   },
   safeArea: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.background,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 12,
     paddingVertical: 10,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.background,
     borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
+    borderBottomColor: colors.surfaceBorder,
     gap: 8,
   },
   headerIconBtn: {
@@ -850,14 +879,14 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#F8FAFC',
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: colors.surfaceBorder,
     position: 'relative',
   },
   newChatBtn: {
-    backgroundColor: '#F0F9FF',
-    borderColor: '#BAE6FD',
+    backgroundColor: 'rgba(95, 242, 24, 0.12)',
+    borderColor: 'rgba(95, 242, 24, 0.36)',
   },
   historyDot: {
     position: 'absolute',
@@ -866,7 +895,7 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 3.5,
-    backgroundColor: '#0284C7',
+    backgroundColor: colors.neonGreen,
   },
   headerCenter: {
     flex: 1,
@@ -878,27 +907,29 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   headerTitle: {
-    fontSize: 16.5,
-    fontWeight: '800',
-    color: '#0F172A',
+    fontSize: 17,
+    fontWeight: '900',
+    color: '#FFFFFF',
   },
   geminiChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    backgroundColor: '#E0F2FE',
-    paddingHorizontal: 6,
+    backgroundColor: 'rgba(95, 242, 24, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(95, 242, 24, 0.36)',
+    paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 8,
+    borderRadius: 999,
   },
   geminiChipText: {
     fontSize: 10,
-    fontWeight: '700',
-    color: '#0284C7',
+    fontWeight: '800',
+    color: colors.neonGreen,
   },
   headerSubtitle: {
     fontSize: 11.5,
-    color: '#64748B',
+    color: colors.textSecondary,
     marginTop: 1,
   },
   headerActions: {
@@ -914,97 +945,97 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     fontSize: 13.5,
-    color: '#64748B',
+    color: colors.textSecondary,
   },
   welcomeContainer: {
-    paddingHorizontal: 18,
-    paddingTop: 18,
+    paddingHorizontal: 16,
+    paddingTop: 8,
     paddingBottom: 24,
   },
+  heroBannerWrap: {
+    width: '100%',
+    height: 158,
+    borderRadius: 20,
+    overflow: 'hidden',
+    backgroundColor: colors.background,
+    marginBottom: 14,
+  },
+  heroBannerImg: {
+    width: '100%',
+    height: '100%',
+  },
   welcomeCard: {
-    backgroundColor: '#F8FAFC',
+    backgroundColor: colors.surface,
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    padding: 20,
-    alignItems: 'center',
-    marginBottom: 22,
-  },
-  welcomeIconCircle: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    backgroundColor: '#E0F2FE',
-    borderWidth: 1,
-    borderColor: '#BAE6FD',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
+    borderColor: colors.surfaceBorder,
+    padding: 18,
+    marginBottom: 16,
   },
   welcomeHeading: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#0F172A',
-    textAlign: 'center',
-    marginBottom: 8,
+    fontSize: 19,
+    fontWeight: '900',
+    color: '#FFFFFF',
+    marginBottom: 5,
   },
   welcomeBody: {
     fontSize: 13.5,
     lineHeight: 20,
-    color: '#475569',
-    textAlign: 'center',
-    marginBottom: 14,
+    color: colors.textSecondary,
+    marginBottom: 12,
   },
   localNotePill: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     gap: 7,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#0B0F10',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: '#1E2829',
     paddingHorizontal: 10,
-    paddingVertical: 8,
-    width: '100%',
+    paddingVertical: 7,
   },
   localNoteText: {
     flex: 1,
     fontSize: 11.5,
-    lineHeight: 16,
-    color: '#475569',
-  },
-  promptsHeading: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
-    marginBottom: 10,
-    letterSpacing: 0.2,
+    lineHeight: 15,
+    color: colors.textSecondary,
   },
   promptsList: {
-    gap: 9,
+    gap: 10,
   },
   promptChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
+    gap: 12,
+    backgroundColor: colors.surface,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#CBD5E1',
+    borderColor: 'rgba(95, 242, 24, 0.24)',
     paddingHorizontal: 14,
     paddingVertical: 13,
   },
+  promptIconCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 12,
+    backgroundColor: 'rgba(95, 242, 24, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(95, 242, 24, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   promptChipText: {
     flex: 1,
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#0F172A',
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
   medicalDisclaimer: {
     marginTop: 18,
-    fontSize: 11.5,
+    fontSize: 11,
     lineHeight: 16,
-    color: '#94A3B8',
+    color: colors.textMuted,
     textAlign: 'center',
   },
   messagesList: {
@@ -1028,9 +1059,9 @@ const styles = StyleSheet.create({
     width: 28,
     height: 28,
     borderRadius: 14,
-    backgroundColor: '#E0F2FE',
+    backgroundColor: 'rgba(95, 242, 24, 0.14)',
     borderWidth: 1,
-    borderColor: '#BAE6FD',
+    borderColor: 'rgba(95, 242, 24, 0.36)',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 16,
@@ -1047,23 +1078,24 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   userBubble: {
-    backgroundColor: '#0284C7',
+    backgroundColor: colors.neonGreen,
     borderBottomRightRadius: 4,
   },
   aiBubble: {
-    backgroundColor: '#F1F5F9',
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: 'rgba(95, 242, 24, 0.22)',
     borderBottomLeftRadius: 4,
   },
   userText: {
-    color: '#FFFFFF',
+    color: '#050708',
     fontSize: 14.5,
+    fontWeight: '700',
     lineHeight: 20,
   },
   timestamp: {
     fontSize: 10.5,
-    color: '#94A3B8',
+    color: colors.textMuted,
     marginTop: 3,
     marginLeft: 4,
   },
@@ -1081,12 +1113,12 @@ const styles = StyleSheet.create({
     width: 7,
     height: 7,
     borderRadius: 3.5,
-    backgroundColor: '#0284C7',
+    backgroundColor: colors.neonGreen,
   },
   typingLabel: {
     marginLeft: 4,
     fontSize: 12.5,
-    color: '#475569',
+    color: colors.textSecondary,
     fontWeight: '500',
   },
   welcomeErrorWrap: {
@@ -1097,9 +1129,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#FEF2F2',
+    backgroundColor: 'rgba(255, 84, 126, 0.12)',
     borderWidth: 1,
-    borderColor: '#FECACA',
+    borderColor: 'rgba(255, 84, 126, 0.45)',
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -1109,10 +1141,10 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 12.5,
     lineHeight: 17,
-    color: '#991B1B',
+    color: '#FDA4AF',
   },
   retryBtn: {
-    backgroundColor: '#DC2626',
+    backgroundColor: colors.pink,
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 5,
@@ -1123,30 +1155,30 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   composerOuter: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.background,
     borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
+    borderTopColor: colors.surfaceBorder,
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
   charCounter: {
     fontSize: 11,
-    color: '#64748B',
+    color: colors.textSecondary,
     textAlign: 'right',
     marginBottom: 4,
   },
   charCounterOver: {
-    color: '#DC2626',
+    color: colors.pink,
   },
   composerRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 8,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 22,
-    paddingLeft: 14,
+    borderColor: colors.surfaceBorder,
+    borderRadius: 999,
+    paddingLeft: 16,
     paddingRight: 6,
     paddingVertical: 6,
   },
@@ -1155,30 +1187,35 @@ const styles = StyleSheet.create({
     maxHeight: 110,
     minHeight: 34,
     fontSize: 14.5,
-    color: '#0F172A',
+    color: '#FFFFFF',
     paddingTop: 4,
     paddingBottom: 4,
   },
   sendBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#0284C7',
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.neonGreen,
     alignItems: 'center',
     justifyContent: 'center',
+    ...shadows.greenGlow,
   },
   sendBtnDisabled: {
-    backgroundColor: '#94A3B8',
+    backgroundColor: '#2B3A32',
+    shadowOpacity: 0,
+    elevation: 0,
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
     justifyContent: 'flex-end',
   },
   historySheet: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.backgroundElevated,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
+    borderTopWidth: 1,
+    borderColor: colors.surfaceBorder,
     paddingHorizontal: 18,
     paddingTop: 10,
     paddingBottom: 24,
@@ -1188,7 +1225,7 @@ const styles = StyleSheet.create({
     width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: '#CBD5E1',
+    backgroundColor: colors.surfaceBorder,
     alignSelf: 'center',
     marginBottom: 12,
   },
@@ -1200,21 +1237,21 @@ const styles = StyleSheet.create({
   },
   sheetTitle: {
     fontSize: 18,
-    fontWeight: '800',
-    color: '#0F172A',
+    fontWeight: '900',
+    color: '#FFFFFF',
   },
   sheetSubtitle: {
     fontSize: 12,
-    color: '#64748B',
+    color: colors.textSecondary,
     marginTop: 1,
   },
   storageDisclaimerBox: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
-    backgroundColor: '#F0F9FF',
+    backgroundColor: 'rgba(95, 242, 24, 0.08)',
     borderWidth: 1,
-    borderColor: '#BAE6FD',
+    borderColor: 'rgba(95, 242, 24, 0.25)',
     borderRadius: 12,
     padding: 10,
     marginBottom: 12,
@@ -1223,22 +1260,22 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 11.5,
     lineHeight: 16,
-    color: '#0C4A6E',
+    color: '#CBE6C4',
   },
   sheetNewChatBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    backgroundColor: '#0284C7',
-    borderRadius: 12,
+    backgroundColor: colors.neonGreen,
+    borderRadius: 999,
     paddingVertical: 11,
     marginBottom: 12,
   },
   sheetNewChatText: {
-    color: '#FFFFFF',
+    color: '#050708',
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '900',
   },
   emptyHistory: {
     alignItems: 'center',
@@ -1248,11 +1285,11 @@ const styles = StyleSheet.create({
   emptyHistoryTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#334155',
+    color: '#FFFFFF',
   },
   emptyHistorySub: {
     fontSize: 12.5,
-    color: '#64748B',
+    color: colors.textSecondary,
     textAlign: 'center',
     paddingHorizontal: 18,
   },
@@ -1267,24 +1304,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: colors.surfaceBorder,
     borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
   historyRowActive: {
-    backgroundColor: '#F0F9FF',
-    borderColor: '#7DD3FC',
+    backgroundColor: 'rgba(95, 242, 24, 0.1)',
+    borderColor: 'rgba(95, 242, 24, 0.45)',
   },
   historyIconWrap: {
     width: 30,
     height: 30,
     borderRadius: 10,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#0B0F10',
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: colors.surfaceBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1294,11 +1331,11 @@ const styles = StyleSheet.create({
   historyTitle: {
     fontSize: 13.5,
     fontWeight: '700',
-    color: '#0F172A',
+    color: '#FFFFFF',
   },
   historyMeta: {
     fontSize: 11.5,
-    color: '#64748B',
+    color: colors.textSecondary,
     marginTop: 2,
   },
   rowActionBtn: {
@@ -1312,18 +1349,18 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingVertical: 10,
     borderRadius: 12,
-    backgroundColor: '#FEF2F2',
+    backgroundColor: 'rgba(255, 84, 126, 0.12)',
     borderWidth: 1,
-    borderColor: '#FECACA',
+    borderColor: 'rgba(255, 84, 126, 0.4)',
   },
   clearAllText: {
-    color: '#DC2626',
+    color: colors.pink,
     fontSize: 13,
     fontWeight: '700',
   },
   renameBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
@@ -1331,7 +1368,9 @@ const styles = StyleSheet.create({
   renameCard: {
     width: '100%',
     maxWidth: 360,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.backgroundElevated,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
     borderRadius: 18,
     padding: 18,
     gap: 12,
@@ -1339,17 +1378,17 @@ const styles = StyleSheet.create({
   renameTitle: {
     fontSize: 16.5,
     fontWeight: '800',
-    color: '#0F172A',
+    color: '#FFFFFF',
   },
   renameInput: {
-    backgroundColor: '#F8FAFC',
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: '#CBD5E1',
+    borderColor: colors.surfaceBorder,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14.5,
-    color: '#0F172A',
+    color: '#FFFFFF',
   },
   renameActions: {
     flexDirection: 'row',
@@ -1360,10 +1399,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 9,
     borderRadius: 10,
-    backgroundColor: '#F1F5F9',
+    backgroundColor: colors.surface,
   },
   renameCancelText: {
-    color: '#334155',
+    color: colors.textSecondary,
     fontWeight: '700',
     fontSize: 13,
   },
@@ -1371,11 +1410,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 9,
     borderRadius: 10,
-    backgroundColor: '#0284C7',
+    backgroundColor: colors.neonGreen,
   },
   renameSaveText: {
-    color: '#FFFFFF',
-    fontWeight: '700',
+    color: '#050708',
+    fontWeight: '900',
     fontSize: 13,
   },
 });

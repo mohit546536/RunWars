@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
@@ -9,15 +9,15 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect, useIsFocused } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused, useNavigation } from '@react-navigation/native';
 import { colors, shadows } from '../../theme/colors';
 import { useAuth } from '../../context/AuthContext';
 import {
   activitiesApi,
-  ActivityRecord,
   ActivitySummary,
   RegisteredPlayerRecord,
   territoryApi,
+  TerritoryRecord,
 } from '../../services/api';
 import {
   EnrichedTerritoryRecord,
@@ -28,7 +28,6 @@ import {
   formatTerritoryArea,
   getTerritoryVisualTheme,
   sortAndRankTerritoryLeaderboard,
-  sumVerifiedRunningDistanceKm,
 } from '../../utils/territory';
 import { PlayerAvatar } from '../../components/PlayerAvatar';
 import {
@@ -36,37 +35,140 @@ import {
   TerritoryMapViewRef,
 } from '../../components/territory/TerritoryMapView';
 
-async function fetchAllUserActivities(token: string): Promise<ActivityRecord[]> {
-  const pageSize = 100;
-  const collected: ActivityRecord[] = [];
-  for (let page = 1; page <= 10; page++) {
-    const batch = await activitiesApi.getActivities(token, page, pageSize);
-    collected.push(...batch);
-    if (batch.length < pageSize) {
-      break;
+function areEnrichedTerritoriesEquivalent(
+  prev: EnrichedTerritoryRecord[],
+  next: EnrichedTerritoryRecord[],
+  sameRawWorld: boolean
+): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a._id !== b._id ||
+      a.ownerId !== b.ownerId ||
+      a.ownerName !== b.ownerName ||
+      a.ownerUsername !== b.ownerUsername ||
+      a.ownerAvatarUrl !== b.ownerAvatarUrl ||
+      a.ownerGender !== b.ownerGender ||
+      a.ownerRank !== b.ownerRank ||
+      a.ownerDistanceKm !== b.ownerDistanceKm ||
+      a.ownerRunsCount !== b.ownerRunsCount ||
+      a.areaKm2 !== b.areaKm2 ||
+      a.status !== b.status ||
+      a.capturedAt !== b.capturedAt ||
+      a.lastQualifyingRunAt !== b.lastQualifyingRunAt ||
+      a.expiresAt !== b.expiresAt ||
+      a.atRisk !== b.atRisk ||
+      a.attackStatus !== b.attackStatus
+    ) {
+      return false;
+    }
+    if (
+      !sameRawWorld &&
+      (JSON.stringify(a.geometry) !== JSON.stringify(b.geometry) ||
+        JSON.stringify(a.polygons) !== JSON.stringify(b.polygons))
+    ) {
+      return false;
     }
   }
-  return collected;
+  return true;
 }
 
 export const TerritoryScreen: React.FC = () => {
   const { user, token } = useAuth();
   const isScreenFocused = useIsFocused();
+  const navigation = useNavigation<any>();
 
   const mapRef = useRef<TerritoryMapViewRef | null>(null);
   const fetchSeqRef = useRef(0);
+  const userAvatarRef = useRef(user?.avatarUrl);
+  const userGenderRef = useRef(user?.gender);
 
-  const [territories, setTerritories] = useState<EnrichedTerritoryRecord[]>([]);
-  const [playersById, setPlayersById] = useState<Record<string, RegisteredPlayerRecord>>({});
+  useEffect(() => {
+    userAvatarRef.current = user?.avatarUrl;
+    userGenderRef.current = user?.gender;
+  }, [user?.avatarUrl, user?.gender]);
+
+  // Seed initial state synchronously from shared cache (stale-while-revalidate)
+  const initialCachedWorld = React.useMemo(
+    () =>
+      token
+        ? territoryApi.peekCachedTerritories(undefined, undefined, undefined, undefined, token)
+        : null,
+    // Seed once on mount only; updates flow through loadTerritoryData
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const initialCachedPlayers = React.useMemo(
+    () => (token ? territoryApi.peekCachedPlayers(token) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const initialCachedLeaderboard = React.useMemo(
+    () => territoryApi.peekCachedLeaderboard(),
+    []
+  );
+
+  const hasLoadedDataRef = useRef(Boolean(initialCachedWorld));
+  const lastRawWorldRef = useRef<TerritoryRecord[] | null>(initialCachedWorld?.data ?? null);
+
+  const initialTopRankedUserId = React.useMemo(() => {
+    if (initialCachedLeaderboard?.data) {
+      const ranked = sortAndRankTerritoryLeaderboard(initialCachedLeaderboard.data);
+      const topPositive = ranked.find((entry) => entry.areaKm2 > 0);
+      if (topPositive?.userId) return String(topPositive.userId);
+    }
+    if (initialCachedWorld?.data) {
+      const owned = initialCachedWorld.data.filter(
+        (item) =>
+          Boolean(item.ownerId && item.ownerId.trim().length > 0) &&
+          item.status !== 'unclaimed' &&
+          item.ownerUsername !== 'unclaimed'
+      );
+      const fallbackTop = [...owned].sort(
+        (a, b) => (calculateTerritoryAreaKm2(b) || 0) - (calculateTerritoryAreaKm2(a) || 0)
+      )[0]?.ownerId;
+      if (fallbackTop) return String(fallbackTop);
+    }
+    return undefined;
+  }, [initialCachedLeaderboard, initialCachedWorld]);
+
+  const [territories, setTerritories] = useState<EnrichedTerritoryRecord[]>(() => {
+    if (!initialCachedWorld?.data) return [];
+    return initialCachedWorld.data
+      .filter(
+        (item) =>
+          Boolean(item.ownerId && item.ownerId.trim().length > 0) &&
+          item.status !== 'unclaimed' &&
+          item.ownerUsername !== 'unclaimed'
+      )
+      .map((item) => ({
+        ...item,
+        areaKm2: calculateTerritoryAreaKm2(item),
+      }));
+  });
+  const [playersById, setPlayersById] = useState<Record<string, RegisteredPlayerRecord>>(() => {
+    const map: Record<string, RegisteredPlayerRecord> = {};
+    if (initialCachedPlayers?.data?.data) {
+      for (const p of initialCachedPlayers.data.data) {
+        if (p?.userId) map[String(p.userId)] = p;
+      }
+    }
+    return map;
+  });
   const [myDistanceKm, setMyDistanceKm] = useState<number | null>(null);
   const [myCompletedRuns, setMyCompletedRuns] = useState<number | null>(null);
-  const [resolvedUserId, setResolvedUserId] = useState<string | undefined>(user?.id || user?._id);
-  const [topRankedUserId, setTopRankedUserId] = useState<string | undefined>(undefined);
+  const [resolvedUserId, setResolvedUserId] = useState<string | undefined>(
+    initialCachedPlayers?.data?.currentUserId || user?.id || user?._id
+  );
+  const [topRankedUserId, setTopRankedUserId] = useState<string | undefined>(initialTopRankedUserId);
   const [cameraSequenceTrigger, setCameraSequenceTrigger] = useState(0);
 
   const [selectedTerritory, setSelectedTerritory] = useState<EnrichedTerritoryRecord | null>(null);
 
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(() => !initialCachedWorld);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const authUserId = user?.id || user?._id;
@@ -77,28 +179,37 @@ export const TerritoryScreen: React.FC = () => {
     mapRef.current?.fitArena();
   }, []);
 
-  const loadTerritoryData = useCallback(async () => {
+  const loadTerritoryData = useCallback(async (forceRefresh = false) => {
     const seq = ++fetchSeqRef.current;
-    setIsLoading(true);
+    const showFullLoading = !hasLoadedDataRef.current;
+    if (showFullLoading) {
+      setIsLoading(true);
+    } else {
+      setIsRefreshing(true);
+    }
     setError(null);
 
     if (!token) {
+      hasLoadedDataRef.current = false;
       setTerritories([]);
       setPlayersById({});
       setMyDistanceKm(null);
       setMyCompletedRuns(null);
       setError('Please log in to view shared territories.');
       setIsLoading(false);
+      setIsRefreshing(false);
       return;
     }
 
+    const readOpts = forceRefresh ? { forceRefresh: true } : undefined;
+
     try {
-      const [worldRes, leaderboardRes, playersRes, activitiesRes, summaryRes] = await Promise.allSettled([
-        territoryApi.getTerritories(undefined, undefined, undefined, undefined, token),
-        territoryApi.getLeaderboard(),
-        territoryApi.getPlayers(token),
-        fetchAllUserActivities(token),
-        activitiesApi.getSummary(token),
+      // Avoid downloading paginated full activity histories / routeCoordinates;
+      // players & territories already supply verified distance and run counts.
+      const [worldRes, leaderboardRes, playersRes] = await Promise.allSettled([
+        territoryApi.getTerritories(undefined, undefined, undefined, undefined, token, readOpts),
+        territoryApi.getLeaderboard(readOpts),
+        territoryApi.getPlayers(token, readOpts),
       ]);
 
       if (seq !== fetchSeqRef.current) return;
@@ -125,26 +236,40 @@ export const TerritoryScreen: React.FC = () => {
             playerMap[String(p.userId)] = p;
           }
         }
+        setPlayersById(playerMap);
       }
-      setPlayersById(playerMap);
 
-      if (activitiesRes.status === 'fulfilled') {
-        const computed = sumVerifiedRunningDistanceKm(activitiesRes.value);
-        setMyDistanceKm(computed.totalKm);
-        setMyCompletedRuns(computed.completedRunsCount);
-      } else if (summaryRes.status === 'fulfilled') {
-        const summary: ActivitySummary = summaryRes.value;
-        setMyDistanceKm(
-          typeof summary?.allTime?.totalKm === 'number' && Number.isFinite(summary.allTime.totalKm)
-            ? summary.allTime.totalKm
+      const myPlayer = activeUid ? playerMap[activeUid] : undefined;
+      if (
+        myPlayer &&
+        typeof myPlayer.totalDistanceKm === 'number' &&
+        Number.isFinite(myPlayer.totalDistanceKm)
+      ) {
+        setMyDistanceKm(myPlayer.totalDistanceKm);
+        setMyCompletedRuns(
+          typeof myPlayer.runsCount === 'number' && Number.isFinite(myPlayer.runsCount)
+            ? myPlayer.runsCount
             : null
         );
-        setMyCompletedRuns(
-          typeof summary?.allTime?.totalRuns === 'number' ? summary.allTime.totalRuns : null
-        );
       } else {
-        setMyDistanceKm(null);
-        setMyCompletedRuns(null);
+        // Fallback to cached/lightweight summary ONLY when players response lacks current user stats
+        try {
+          const summary: ActivitySummary = await activitiesApi.getSummary(token, readOpts);
+          if (seq !== fetchSeqRef.current) return;
+          setMyDistanceKm(
+            typeof summary?.allTime?.totalKm === 'number' && Number.isFinite(summary.allTime.totalKm)
+              ? summary.allTime.totalKm
+              : null
+          );
+          setMyCompletedRuns(
+            typeof summary?.allTime?.totalRuns === 'number' ? summary.allTime.totalRuns : null
+          );
+        } catch {
+          if (seq === fetchSeqRef.current && !hasLoadedDataRef.current) {
+            setMyDistanceKm(null);
+            setMyCompletedRuns(null);
+          }
+        }
       }
 
       if (worldRes.status === 'fulfilled') {
@@ -161,11 +286,11 @@ export const TerritoryScreen: React.FC = () => {
             const ownerAvatarUrl =
               ownerPlayer?.avatarUrl ||
               item.ownerAvatarUrl ||
-              (activeUid && String(item.ownerId) === activeUid ? user?.avatarUrl : undefined);
+              (activeUid && String(item.ownerId) === activeUid ? userAvatarRef.current : undefined);
             const ownerGender =
               ownerPlayer?.gender ||
               item.ownerGender ||
-              (activeUid && String(item.ownerId) === activeUid ? user?.gender : undefined);
+              (activeUid && String(item.ownerId) === activeUid ? userGenderRef.current : undefined);
             const leaderboardRank = item.ownerId ? rankByOwnerId.get(String(item.ownerId)) : undefined;
             const rawRank =
               (typeof leaderboardRank === 'number' ? `#${leaderboardRank}` : undefined) ||
@@ -208,31 +333,45 @@ export const TerritoryScreen: React.FC = () => {
             ? String(fallbackTop)
             : undefined;
 
-        setTopRankedUserId(resolvedTopId);
-        setTerritories(list);
-        setCameraSequenceTrigger((n) => n + 1);
+        const sameRawWorld = lastRawWorldRef.current === worldRes.value;
+        lastRawWorldRef.current = worldRes.value;
+        hasLoadedDataRef.current = true;
+        setTopRankedUserId((prev) => (prev === resolvedTopId ? prev : resolvedTopId));
+        setTerritories((prev) =>
+          areEnrichedTerritoriesEquivalent(prev, list, sameRawWorld) ? prev : list
+        );
+        if (showFullLoading || forceRefresh) {
+          setCameraSequenceTrigger((n) => n + 1);
+        }
         setSelectedTerritory((prev) =>
           prev ? list.find((item) => item._id === prev._id) || null : null
         );
-      } else {
+      } else if (!hasLoadedDataRef.current) {
         setTopRankedUserId(undefined);
         setTerritories([]);
         setError(worldRes.reason?.message || 'Unable to connect to territory servers.');
       }
     } catch (err: any) {
       if (seq !== fetchSeqRef.current) return;
-      setError(err?.message || 'Failed to load shared territory map.');
+      if (!hasLoadedDataRef.current) {
+        setError(err?.message || 'Failed to load shared territory map.');
+      }
     } finally {
       if (seq === fetchSeqRef.current) {
         setIsLoading(false);
+        setIsRefreshing(false);
       }
     }
-  }, [token, authUserId, user?.avatarUrl, user?.gender]);
+  }, [token, authUserId]);
 
-  // Refresh data & trigger map resize whenever Territory tab gains focus
+  const handleManualRefresh = useCallback(() => {
+    loadTerritoryData(true);
+  }, [loadTerritoryData]);
+
+  // Refresh data (honoring TTL cache) & trigger map resize whenever Territory tab gains focus
   useFocusEffect(
     useCallback(() => {
-      loadTerritoryData();
+      loadTerritoryData(false);
       mapRef.current?.invalidateSize?.();
       const t = setTimeout(() => {
         mapRef.current?.invalidateSize?.();
@@ -344,7 +483,7 @@ export const TerritoryScreen: React.FC = () => {
                 avatarUrl={ownerProfile?.avatarUrl || selectedTerritory.ownerAvatarUrl}
                 gender={ownerProfile?.gender || selectedTerritory.ownerGender}
                 size={40}
-                tone={isMine ? 'cyan' : 'gold'}
+                tone={isMine ? 'green' : 'gold'}
                 badgeText={rankText !== 'Unavailable' ? rankText : undefined}
               />
               <View style={styles.detailIdentity}>
@@ -356,7 +495,7 @@ export const TerritoryScreen: React.FC = () => {
                     <Text
                       style={[
                         styles.statusBadgeText,
-                        isMine && { color: '#070B1B' },
+                        isMine && { color: '#050708' },
                       ]}
                     >
                       {ownershipStatus}
@@ -386,7 +525,7 @@ export const TerritoryScreen: React.FC = () => {
           <View style={styles.detailGrid}>
             <View style={styles.detailItem}>
               <Text style={styles.detailLabel}>TOTAL RUN DISTANCE</Text>
-              <Text style={[styles.detailValue, { color: colors.neonCyan }]} numberOfLines={1}>
+              <Text style={[styles.detailValue, { color: colors.neonGreen }]} numberOfLines={1}>
                 {ownerDistanceKm !== null ? formatRunDistanceKm(ownerDistanceKm) : 'Unavailable'}
               </Text>
               {ownerRunsCount !== null ? (
@@ -446,21 +585,36 @@ export const TerritoryScreen: React.FC = () => {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <View style={styles.rootWrap}>
-        {/* Minimal Compact Territory Header (No Dashboard Cards) */}
+        {/* Minimal Compact Territory Header + Map/Leaderboard Switch */}
         <View style={styles.headerPanel}>
-          <Text style={styles.title}>TERRITORY</Text>
-          <TouchableOpacity
-            style={styles.refreshBtn}
-            onPress={loadTerritoryData}
-            activeOpacity={0.8}
-            accessibilityLabel="Refresh territories"
-          >
-            {isLoading ? (
-              <ActivityIndicator size="small" color={colors.neonCyan} />
-            ) : (
-              <Ionicons name="refresh" size={16} color="#E2E8F0" />
-            )}
-          </TouchableOpacity>
+          <View style={styles.headerTitleRow}>
+            <Text style={styles.title}>TERRITORY</Text>
+            <TouchableOpacity
+              style={styles.refreshBtn}
+              onPress={handleManualRefresh}
+              activeOpacity={0.8}
+              accessibilityLabel="Refresh territories"
+            >
+              {isLoading || isRefreshing ? (
+                <ActivityIndicator size="small" color={colors.neonGreen} />
+              ) : (
+                <Ionicons name="refresh" size={16} color="#FFFFFF" />
+              )}
+            </TouchableOpacity>
+          </View>
+          <View style={styles.modeSwitchRow}>
+            <View style={[styles.modeSwitchPill, styles.modeSwitchPillActive]}>
+              <Text style={styles.modeSwitchTextActive}>Map</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.modeSwitchPill}
+              onPress={() => navigation.navigate('LeaderboardTab')}
+              activeOpacity={0.8}
+              accessibilityLabel="Open Leaderboard"
+            >
+              <Text style={styles.modeSwitchText}>Leaderboard</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Full-Height Shared Territory Arena Map */}
@@ -508,7 +662,7 @@ export const TerritoryScreen: React.FC = () => {
                 activeOpacity={0.8}
                 accessibilityLabel="Fit territory arena"
               >
-                <Ionicons name="scan-outline" size={17} color={colors.neonCyan} />
+                <Ionicons name="scan-outline" size={17} color={colors.neonGreen} />
               </TouchableOpacity>
             </View>
           ) : null}
@@ -520,7 +674,7 @@ export const TerritoryScreen: React.FC = () => {
                 <Ionicons name="cloud-offline-outline" size={26} color={colors.accentRed} />
                 <Text style={styles.stateTitle}>Territory Map Offline</Text>
                 <Text style={styles.stateSubtitle}>{error}</Text>
-                <TouchableOpacity style={styles.retryBtn} onPress={loadTerritoryData}>
+                <TouchableOpacity style={styles.retryBtn} onPress={handleManualRefresh}>
                   <Text style={styles.retryBtnText}>Retry</Text>
                 </TouchableOpacity>
               </View>
@@ -550,15 +704,48 @@ const styles = StyleSheet.create({
   },
   headerPanel: {
     width: '100%',
+    backgroundColor: colors.backgroundElevated,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(95, 242, 24, 0.22)',
+    gap: 10,
+    zIndex: 10,
+  },
+  headerTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: colors.backgroundElevated,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(39, 232, 255, 0.2)',
-    zIndex: 10,
+  },
+  modeSwitchRow: {
+    flexDirection: 'row',
+    backgroundColor: colors.surface,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    padding: 3,
+  },
+  modeSwitchPill: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeSwitchPillActive: {
+    backgroundColor: colors.neonGreen,
+    ...shadows.greenGlow,
+  },
+  modeSwitchText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  modeSwitchTextActive: {
+    fontSize: 13,
+    fontWeight: '900',
+    color: colors.textInverse,
   },
   title: {
     fontSize: 17,
@@ -596,9 +783,9 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: 'rgba(11, 18, 40, 0.92)',
+    backgroundColor: 'rgba(11, 15, 16, 0.94)',
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.35)',
+    borderColor: 'rgba(95, 242, 24, 0.34)',
     justifyContent: 'center',
     alignItems: 'center',
     ...shadows.md,
@@ -633,14 +820,14 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   retryBtn: {
-    backgroundColor: colors.neonCyan,
+    backgroundColor: colors.neonGreen,
     paddingHorizontal: 18,
     paddingVertical: 8,
-    borderRadius: 12,
-    ...shadows.cyanGlow,
+    borderRadius: 999,
+    ...shadows.greenGlow,
   },
   retryBtnText: {
-    color: '#070B1B',
+    color: '#050708',
     fontWeight: '900',
     fontSize: 12,
   },
@@ -654,7 +841,7 @@ const styles = StyleSheet.create({
   },
   detailBackdrop: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(4, 8, 22, 0.25)',
+    backgroundColor: 'rgba(5, 7, 8, 0.42)',
   },
   detailSheet: {
     width: '100%',
@@ -663,8 +850,8 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     padding: 16,
     borderWidth: 1.5,
-    borderColor: 'rgba(39, 232, 255, 0.5)',
-    ...shadows.cyanGlow,
+    borderColor: 'rgba(95, 242, 24, 0.5)',
+    ...shadows.greenGlow,
     zIndex: 36,
   },
   detailHeader: {

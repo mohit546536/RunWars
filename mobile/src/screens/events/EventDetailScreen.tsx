@@ -116,7 +116,7 @@ export const EventDetailScreen: React.FC<Props> = ({ route, navigation }) => {
 
       {loading ? (
         <View style={styles.center}>
-          <ActivityIndicator size="large" color={colors.neonCyan} />
+          <ActivityIndicator size="large" color={colors.neonGreen} />
         </View>
       ) : errorMsg ? (
         <View style={styles.errorWrap}>
@@ -141,7 +141,7 @@ export const EventDetailScreen: React.FC<Props> = ({ route, navigation }) => {
         </View>
       ) : (
         <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-          <GlowingCard glow={isLive ? 'cyan' : 'blue'} style={styles.heroCard}>
+          <GlowingCard glow={isLive ? 'green' : 'blue'} style={styles.heroCard}>
             {event.bannerUrl ? (
               <Image source={{ uri: event.bannerUrl }} style={styles.bannerImage} resizeMode="cover" />
             ) : null}
@@ -160,7 +160,7 @@ export const EventDetailScreen: React.FC<Props> = ({ route, navigation }) => {
                 <Text
                   style={[
                     styles.badgeText,
-                    isLive && { color: '#22C55E' },
+                    isLive && { color: colors.neonGreen },
                     isCancelled && { color: colors.pink },
                   ]}
                 >
@@ -257,7 +257,7 @@ export const EventDetailScreen: React.FC<Props> = ({ route, navigation }) => {
                       width: `${Math.min(100, Math.max(0, part.progressPercentage))}%`,
                       backgroundColor:
                         part.completionStatus === 'completed'
-                          ? '#22C55E'
+                          ? colors.neonGreen
                           : part.completionStatus === 'expired'
                             ? colors.pink
                             : colors.neonCyan,
@@ -340,7 +340,7 @@ export const EventDetailScreen: React.FC<Props> = ({ route, navigation }) => {
                 disabled={submitting}
               >
                 {submitting ? (
-                  <ActivityIndicator size="small" color="#070B1B" />
+                  <ActivityIndicator size="small" color="#050708" />
                 ) : (
                   <Text style={styles.primaryBtnText}>Join Challenge</Text>
                 )}
@@ -352,7 +352,7 @@ export const EventDetailScreen: React.FC<Props> = ({ route, navigation }) => {
                 style={styles.primaryBtn}
                 onPress={() => navigation.navigate('RunningMap')}
               >
-                <Ionicons name="play" size={16} color="#070B1B" />
+                <Ionicons name="play" size={16} color="#050708" />
                 <Text style={styles.primaryBtnText}>Start GPS Run</Text>
               </TouchableOpacity>
             )}
@@ -366,7 +366,7 @@ export const EventDetailScreen: React.FC<Props> = ({ route, navigation }) => {
                 })
               }
             >
-              <Ionicons name="podium-outline" size={16} color={colors.neonCyan} />
+              <Ionicons name="podium-outline" size={16} color={colors.neonGreen} />
               <Text style={styles.secondaryBtnText}>View Event Leaderboard</Text>
             </TouchableOpacity>
 
@@ -460,7 +460,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   liveBadge: {
-    backgroundColor: 'rgba(34, 197, 94, 0.16)',
+    backgroundColor: 'rgba(95, 242, 24, 0.14)',
   },
   cancelledBadge: {
     backgroundColor: 'rgba(255, 84, 126, 0.16)',
@@ -486,13 +486,13 @@ const styles = StyleSheet.create({
     marginTop: 8,
     paddingHorizontal: 20,
     paddingVertical: 10,
-    borderRadius: 12,
-    backgroundColor: colors.neonCyan,
+    borderRadius: 999,
+    backgroundColor: colors.neonGreen,
   },
   retryBtnText: {
     fontSize: 13.5,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
   badgeText: {
     fontSize: 11,
@@ -630,14 +630,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: colors.neonCyan,
-    borderRadius: 14,
+    backgroundColor: colors.neonGreen,
+    borderRadius: 999,
     paddingVertical: 14,
   },
   primaryBtnText: {
     fontSize: 15,
     fontWeight: '900',
-    color: '#070B1B',
+    color: '#050708',
   },
   secondaryBtn: {
     flexDirection: 'row',
