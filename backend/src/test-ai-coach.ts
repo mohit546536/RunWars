@@ -358,6 +358,130 @@ async function runTests() {
       assert.strictEqual(__getInFlightCountForTests(), 0);
     });
 
+    await check('10. Normalizes leading assistant turns and merges consecutive user turns in Gemini input', async () => {
+      __resetAiRateLimiterForTests();
+      let capturedSteps: GeminiInvokeRequest['steps'] = [];
+      __setGeminiInvokerForTests(async (req) => {
+        capturedSteps = req.steps;
+        return 'Normalized turn reply';
+      });
+
+      const res = await postChat(
+        baseUrl,
+        {
+          message: 'New question after failure',
+          history: [
+            { role: 'assistant', text: 'Orphan assistant reply' },
+            { role: 'user', text: 'Earlier failed user prompt' },
+          ],
+        },
+        tokenA
+      );
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(capturedSteps.length, 1, 'Consecutive user turns should merge into one user_input step');
+      assert.strictEqual(capturedSteps[0].type, 'user_input');
+      const mergedText = capturedSteps[0].content.map((c) => c.text).join('');
+      assert(mergedText.includes('Earlier failed user prompt'));
+      assert(mergedText.includes('New question after failure'));
+      assert(!mergedText.includes('Orphan assistant reply'), 'Leading assistant turn must be stripped');
+    });
+
+    await check('11. Classifies upstream 400 INVALID_ARGUMENT, 503 UNAVAILABLE, connection errors, and statusCode-shaped SDK errors with safe errorCode', async () => {
+      __resetAiRateLimiterForTests();
+
+      // Upstream 400 INVALID_ARGUMENT (non-thinking) -> 502 invalid_request, no retry, no secret leak
+      let calls400 = 0;
+      __setGeminiInvokerForTests(async () => {
+        calls400 += 1;
+        const e: any = new Error(`400 INVALID_ARGUMENT bad field ${fakeSecretKey}`);
+        e.name = 'BadRequestError';
+        e.statusCode = 400;
+        e.error = { status: 'INVALID_ARGUMENT' };
+        throw e;
+      });
+      const res400 = await postChat(baseUrl, { message: 'Bad arg' }, tokenA);
+      assert.strictEqual(calls400, 1);
+      assert.strictEqual(res400.status, 502);
+      assert.strictEqual(res400.data.errorCode, 'invalid_request');
+      assert(!res400.rawText.includes(fakeSecretKey));
+
+      // Persistent 503 UNAVAILABLE -> 1 transient retry, then 503 upstream_unavailable
+      let calls503 = 0;
+      __setGeminiInvokerForTests(async () => {
+        calls503 += 1;
+        const e: any = new Error('503 Service Unavailable');
+        e.name = 'InternalServerError';
+        e.status = 503;
+        e.error = { status: 'UNAVAILABLE' };
+        throw e;
+      });
+      const res503 = await postChat(baseUrl, { message: 'Down' }, tokenA);
+      assert.strictEqual(calls503, 2, 'Fast transient 503 should retry exactly once');
+      assert.strictEqual(res503.status, 503);
+      assert.strictEqual(res503.data.errorCode, 'upstream_unavailable');
+
+      // APIConnectionError / ECONNRESET -> 1 transient retry, then 503 connection_error
+      let callsConn = 0;
+      __setGeminiInvokerForTests(async () => {
+        callsConn += 1;
+        const e: any = new Error('Connection error.');
+        e.name = 'APIConnectionError';
+        e.cause = { code: 'ECONNRESET' };
+        throw e;
+      });
+      const resConn = await postChat(baseUrl, { message: 'Conn reset' }, tokenA);
+      assert.strictEqual(callsConn, 2, 'Fast connection blip should retry exactly once');
+      assert.strictEqual(resConn.status, 503);
+      assert.strictEqual(resConn.data.errorCode, 'connection_error');
+
+      // statusCode-shaped 403 -> 503 upstream_auth
+      __setGeminiInvokerForTests(async () => {
+        const e: any = new Error('Permission denied');
+        e.statusCode = 403;
+        e.error = { status: 'PERMISSION_DENIED' };
+        throw e;
+      });
+      const res403 = await postChat(baseUrl, { message: 'Forbidden' }, tokenA);
+      assert.strictEqual(res403.status, 503);
+      assert.strictEqual(res403.data.errorCode, 'upstream_auth');
+    });
+
+    await check('12. Retries once without thinking_level on 400 thinking rejection and recovers on fast transient 503', async () => {
+      __resetAiRateLimiterForTests();
+
+      const seenOmitFlags: boolean[] = [];
+      __setGeminiInvokerForTests(async (req) => {
+        seenOmitFlags.push(Boolean(req.omitThinkingLevel));
+        if (!req.omitThinkingLevel) {
+          const e: any = new Error('INVALID_ARGUMENT: thinking_level is not supported by this model');
+          e.status = 400;
+          e.error = { status: 'INVALID_ARGUMENT' };
+          throw e;
+        }
+        return 'Succeeded without thinking level';
+      });
+      const thinkingRecover = await postChat(baseUrl, { message: 'Thinking fallback' }, tokenA);
+      assert.strictEqual(thinkingRecover.status, 200);
+      assert.strictEqual(thinkingRecover.data.reply, 'Succeeded without thinking level');
+      assert.deepStrictEqual(seenOmitFlags, [false, true]);
+
+      let transientAttempts = 0;
+      __setGeminiInvokerForTests(async () => {
+        transientAttempts += 1;
+        if (transientAttempts === 1) {
+          const e: any = new Error('UNAVAILABLE');
+          e.status = 503;
+          e.error = { status: 'UNAVAILABLE' };
+          throw e;
+        }
+        return 'Recovered after transient 503';
+      });
+      const transientRecover = await postChat(baseUrl, { message: 'Transient retry' }, tokenA);
+      assert.strictEqual(transientRecover.status, 200);
+      assert.strictEqual(transientRecover.data.reply, 'Recovered after transient 503');
+      assert.strictEqual(transientAttempts, 2);
+    });
+
     console.log(`\nALL ${passed} AI COACH BACKEND TESTS PASSED ✅`);
   } finally {
     __setGeminiInvokerForTests(null);

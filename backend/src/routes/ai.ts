@@ -47,6 +47,7 @@ function aiRateLimiter(req: AuthenticatedRequest, res: Response, next: NextFunct
     return res.status(401).json({
       success: false,
       message: 'Authentication required.',
+      errorCode: 'auth_required',
     });
   }
 
@@ -65,6 +66,7 @@ function aiRateLimiter(req: AuthenticatedRequest, res: Response, next: NextFunct
     return res.status(429).json({
       success: false,
       message: `Too many AI coach requests. Please wait ${retryAfterSec} seconds before trying again.`,
+      errorCode: 'rate_limit',
     });
   }
 
@@ -129,6 +131,7 @@ aiRouter.post(
       return res.status(429).json({
         success: false,
         message: 'AI Fitness Coach is temporarily at capacity. Please try again shortly.',
+        errorCode: 'capacity_limit',
       });
     }
 
@@ -137,6 +140,7 @@ aiRouter.post(
       return res.status(409).json({
         success: false,
         message: 'Your previous AI coach message is still being processed. Please wait a moment.',
+        errorCode: 'in_flight',
       });
     }
 
@@ -172,6 +176,7 @@ aiRouter.post(
         return res.status(error.status).json({
           success: false,
           message: error.message,
+          errorCode: error.category,
         });
       }
 
@@ -179,6 +184,7 @@ aiRouter.post(
       return res.status(500).json({
         success: false,
         message: 'Unable to process AI coach request right now.',
+        errorCode: 'internal_error',
       });
     } finally {
       if (inFlightRequests.get(userId)?.token === lockToken) {
