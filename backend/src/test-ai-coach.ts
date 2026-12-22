@@ -482,6 +482,64 @@ async function runTests() {
       assert.strictEqual(transientAttempts, 2);
     });
 
+    await check('13. Accepts 2879-char Gemini reply in history + consecutive Hinglish turns (reproduces & fixes friend-device 400)', async () => {
+      __resetAiRateLimiterForTests();
+      const longReply = 'Beginner 5K plan: '.repeat(160).trim(); // ~2879 chars
+      assert(longReply.length > 2000 && longReply.length <= 4000);
+
+      let capturedSteps: GeminiInvokeRequest['steps'] = [];
+      __setGeminiInvokerForTests(async (req) => {
+        capturedSteps = req.steps;
+        return 'Bilkul! Yeh raha aapka beginner 5K plan Hinglish mein.';
+      });
+
+      const res = await postChat(
+        baseUrl,
+        {
+          message: 'Abck',
+          history: [
+            { role: 'user', text: 'Create a beginner running plan' },
+            { role: 'assistant', text: longReply },
+            { role: 'user', text: 'In hinglish' },
+            { role: 'user', text: 'In hinglish' },
+          ],
+        },
+        tokenA
+      );
+      assert.strictEqual(res.status, 200, `Expected 200, got ${res.status}: ${res.rawText}`);
+      assert(res.data.reply.includes('Hinglish'));
+      assert.strictEqual(capturedSteps.length, 3, 'Should produce [user, model, merged user]');
+      assert.strictEqual(capturedSteps[0].type, 'user_input');
+      assert.strictEqual(capturedSteps[1].type, 'model_output');
+      assert.strictEqual(capturedSteps[2].type, 'user_input');
+    });
+
+    await check('14. Returns structured validation_error with friendly message and logs safe diagnostics without message text', async () => {
+      __resetAiRateLimiterForTests();
+      const res = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenA}`,
+          'X-App-Version': '1.0.2',
+        },
+        body: JSON.stringify({
+          message: 'SECRET_USER_PROMPT_DO_NOT_LOG',
+          history: [
+            { role: 'user', text: 'Hi' },
+            { role: 'assistant', text: 'x'.repeat(4501) },
+          ],
+        }),
+      });
+      const data: any = await res.json();
+      assert.strictEqual(res.status, 400);
+      assert.strictEqual(data.errorCode, 'validation_error');
+      assert.strictEqual(data.stage, 'request_validation');
+      assert(data.message !== 'Invalid request data.', 'Must return helpful message instead of generic Invalid request data.');
+      assert(Array.isArray(data.errors) && data.errors[0]?.field === 'history.1.text');
+      assert(!JSON.stringify(data).includes('SECRET_USER_PROMPT_DO_NOT_LOG'));
+    });
+
     console.log(`\nALL ${passed} AI COACH BACKEND TESTS PASSED ✅`);
   } finally {
     __setGeminiInvokerForTests(null);

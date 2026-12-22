@@ -1,7 +1,6 @@
 import { Router, Response, NextFunction } from 'express';
-import { z } from 'zod';
+import { z, ZodError } from 'zod';
 import { requireAuth, AuthenticatedRequest } from '../middleware/authMiddleware';
-import { validateRequest } from '../middleware/validate';
 import { getAiRateLimitConfig } from '../config/env';
 import {
   AiServiceError,
@@ -89,25 +88,88 @@ function aiRateLimiter(req: AuthenticatedRequest, res: Response, next: NextFunct
   next();
 }
 
-const aiChatSchema = {
-  body: z.object({
-    message: z
-      .string({ message: 'Message must be text.' })
-      .trim()
-      .min(1, 'Please enter a message for the AI coach.')
-      .max(1500, 'Message cannot exceed 1500 characters.'),
-    history: z
-      .array(
-        z.object({
-          role: z.enum(['user', 'assistant']),
-          text: z.string().trim().min(1).max(2000),
-        })
-      )
-      .max(8, 'Conversation context is limited to the last 8 messages.')
-      .optional()
-      .default([]),
-  }),
-};
+const MAX_MESSAGE_CHARS = 1500;
+const MAX_HISTORY_TURNS = 8;
+// Matches aiCoachService MAX_CONTEXT_CHARS and existing installed APKs (DEFAULT_MAX_CONTEXT_CHARS = 4000)
+const MAX_HISTORY_TURN_CHARS = 4000;
+
+const aiChatBodySchema = z.object({
+  message: z
+    .string({ message: 'Message must be text.' })
+    .trim()
+    .min(1, 'Please enter a message for the AI coach.')
+    .max(MAX_MESSAGE_CHARS, `Message cannot exceed ${MAX_MESSAGE_CHARS} characters.`),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant'], {
+          message: 'Conversation role must be user or assistant.',
+        }),
+        text: z
+          .string({ message: 'Conversation entry must be text.' })
+          .trim()
+          .min(1, 'Conversation history entries cannot be empty.')
+          .max(MAX_HISTORY_TURN_CHARS, `Conversation entry cannot exceed ${MAX_HISTORY_TURN_CHARS} characters.`),
+      })
+    )
+    .max(MAX_HISTORY_TURNS, `Conversation context is limited to the last ${MAX_HISTORY_TURNS} messages.`)
+    .optional()
+    .default([]),
+});
+
+function getSafeAppVersion(req: AuthenticatedRequest): string {
+  const raw = req.header('x-app-version') || '';
+  const trimmed = raw.trim();
+  return /^[0-9a-zA-Z._-]{1,24}$/.test(trimmed) ? trimmed : 'unknown';
+}
+
+function validateAiChatRequest(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): any {
+  const parsed = aiChatBodySchema.safeParse(req.body);
+  if (parsed.success) {
+    req.body = parsed.data;
+    return next();
+  }
+
+  const error: ZodError = parsed.error;
+  const errors = (error.issues || []).map((issue: any) => ({
+    field: Array.isArray(issue.path) ? issue.path.join('.') : String(issue.path || ''),
+    message: typeof issue.message === 'string' ? issue.message : 'Invalid value.',
+  }));
+
+  const rawBody = req.body && typeof req.body === 'object' ? (req.body as any) : {};
+  const msgLen = typeof rawBody.message === 'string' ? rawBody.message.length : -1;
+  const historyArr = Array.isArray(rawBody.history) ? rawBody.history : null;
+  const historyCount = historyArr ? historyArr.length : -1;
+  const maxHistoryItemLen = historyArr
+    ? historyArr.reduce((max: number, item: any) => {
+        const len = typeof item?.text === 'string' ? item.text.length : -1;
+        return len > max ? len : max;
+      }, 0)
+    : -1;
+  const failedFields = errors.map((e) => e.field || 'body').join(',');
+  const appVersion = getSafeAppVersion(req);
+
+  // Safe diagnostics only: never log message content, tokens, or user identifiers
+  console.warn(
+    `[AICoach] Request validation failed: status=400 errorCode=validation_error stage=request_validation fields=${failedFields} msgLen=${msgLen} historyCount=${historyCount} maxHistoryItemLen=${maxHistoryItemLen} appVersion=${appVersion}`
+  );
+
+  const friendlyMessage = errors[0]?.field.startsWith('history')
+    ? 'Part of the conversation history could not be validated. Please retry or start a new chat.'
+    : errors[0]?.message || 'Please check your message and try again.';
+
+  return res.status(400).json({
+    success: false,
+    message: friendlyMessage,
+    errorCode: 'validation_error',
+    stage: 'request_validation',
+    errors,
+  });
+}
 
 aiRouter.use(requireAuth);
 
@@ -121,7 +183,7 @@ aiRouter.use(requireAuth);
 aiRouter.post(
   '/chat',
   aiRateLimiter,
-  validateRequest(aiChatSchema),
+  validateAiChatRequest,
   async (req: AuthenticatedRequest, res: Response): Promise<any> => {
     const userId = req.userId!;
     const now = Date.now();
