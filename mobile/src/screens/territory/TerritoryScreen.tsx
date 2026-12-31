@@ -5,7 +5,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  Pressable,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -459,16 +458,7 @@ export const TerritoryScreen: React.FC = () => {
 
     return (
       <View style={styles.detailOverlayRoot} pointerEvents="box-none">
-        {/* Tap outside card backdrop closes the detail sheet */}
-        <Pressable
-          style={styles.detailBackdrop}
-          onPress={() => {
-            mapRef.current?.cancelAutoSequence?.();
-            setSelectedTerritory(null);
-          }}
-          accessibilityLabel="Dismiss territory details"
-        />
-
+        {/* No full-screen backdrop so users can tap directly between territories or tap empty map to dismiss */}
         <View
           style={[styles.detailSheet, { borderColor: theme.strokeColor }]}
           onStartShouldSetResponder={() => {
@@ -838,10 +828,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingBottom: 14,
     zIndex: 35,
-  },
-  detailBackdrop: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(5, 7, 8, 0.42)',
   },
   detailSheet: {
     width: '100%',

@@ -155,5 +155,36 @@ check('7. Mobile auth screens and API never display Development Mode cards or OT
   assert(resetOtpSrc.includes(expectedHint), 'ResetPasswordOtpScreen must include Spam/Promotions inbox hint');
 });
 
+check('8. Territory map shows owner name only by default; area appears only in tap-to-view detail card without blocking map taps', () => {
+  assert(
+    !nativeMapSrc.includes('formatTerritoryArea') &&
+      !nativeMapSrc.includes('areaLabel') &&
+      !nativeMapSrc.includes('calculateTerritoryAreaKm2'),
+    'TerritoryMapView (native) must NOT display area values on default map labels'
+  );
+  assert(
+    !webMapSrc.includes('formatTerritoryArea') &&
+      !webMapSrc.includes('areaLabel') &&
+      !webMapSrc.includes('areaPillText'),
+    'TerritoryMapView.web must NOT display area values on default map labels'
+  );
+  assert(
+    nativeMapSrc.includes('rankCornerBadge') && nativeMapSrc.includes('crownMarkerWrap') && nativeMapSrc.includes('playerAvatarRing'),
+    'Native TerritoryMapView must preserve owner avatars, rank badges, and #1 crown'
+  );
+  assert(
+    nativeMapSrc.includes('customMapStyle={DARK_GOOGLE_MAP_STYLE}') &&
+      nativeMapSrc.includes('showsBuildings={false}') &&
+      nativeMapSrc.includes('onSelectTerritory(null)'),
+    'Native TerritoryMapView must apply clean dark map style, hide buildings, and dismiss selection on empty map tap'
+  );
+  assert(
+    territoryScreenSrc.includes('if (!selectedTerritory) return null;') &&
+      territoryScreenSrc.includes('formatTerritoryArea(areaKm2)') &&
+      !territoryScreenSrc.includes('detailBackdrop'),
+    'TerritoryScreen must gate area display on selectedTerritory and omit blocking backdrop so users can tap between territories'
+  );
+});
+
 console.log(`\n====================================`);
 console.log(`ALL SCREEN INVARIANT TESTS PASSED (${passed}/${passed})!`);

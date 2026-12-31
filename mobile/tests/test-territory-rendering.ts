@@ -1,4 +1,5 @@
 import {
+  DARK_GOOGLE_MAP_STYLE,
   TERRITORY_CAMERA_TRANSITION_DELAY_MS,
   buildArenaFrameCoordinates,
   buildOwnerFocusCoordinates,
@@ -284,10 +285,9 @@ async function main() {
       const rects = resolved.map((l) => {
         const rawName = l.territory.ownerName || 'Runner';
         const isMine = l.territory.ownerId === 'u_devesh';
-        const shortName = isMine ? 'You' : rawName.trim().split(/\s+/)[0];
-        const areaStr = formatTerritoryArea(l.areaKm2 ?? 0);
-        const w = Math.max(114, Math.ceil(`${shortName} • ${areaStr}`.length * 6.9 + 24) + 16);
-        const h = l.territory.ownerId === 'u_mohit' ? 94 : 78;
+        const shortName = isMine ? 'You' : rawName.trim().split(/\s+/)[0] || rawName;
+        const w = Math.max(76, Math.ceil(shortName.length * 6.8 + 22) + 14);
+        const h = l.territory.ownerId === 'u_mohit' ? 92 : 76;
         const cx = (l.displayCenter.longitude - refLng) * dpPerLng;
         const cy = -(l.displayCenter.latitude - refLat) * dpPerLat;
         return {
@@ -571,6 +571,46 @@ async function main() {
       } as any,
     ]);
     assert.strictEqual(arenaWithZero.length, 4, 'Zero-area users must NOT appear as polygons on the Territory Arena map');
+  });
+
+  await check('8. Clean dark Google Maps style hides all text/POI/transit labels while retaining roads, parks, and water', () => {
+    const findRule = (featureType?: string, elementType?: string) =>
+      DARK_GOOGLE_MAP_STYLE.find(
+        (rule: any) => rule.featureType === featureType && rule.elementType === elementType
+      );
+    const hasVisibilityOff = (rule: any) =>
+      Boolean(rule && Array.isArray(rule.stylers) && rule.stylers.some((s: any) => s.visibility === 'off'));
+
+    // Global & category-level label suppression
+    assert(hasVisibilityOff(findRule(undefined, 'labels')), 'Global labels must be hidden');
+    assert(hasVisibilityOff(findRule(undefined, 'labels.icon')), 'Global label icons must be hidden');
+    assert(hasVisibilityOff(findRule(undefined, 'labels.text')), 'Global label text must be hidden');
+    assert(hasVisibilityOff(findRule('road', 'labels')), 'Road-name labels must be hidden');
+    assert(hasVisibilityOff(findRule('administrative.locality', 'labels')), 'Locality labels must be hidden');
+    assert(hasVisibilityOff(findRule('administrative.neighborhood', 'labels')), 'Neighborhood labels must be hidden');
+    assert(hasVisibilityOff(findRule('poi', 'labels')), 'POI labels must be hidden');
+    assert(hasVisibilityOff(findRule('poi.park', 'labels')), 'Park text labels must be hidden');
+    assert(hasVisibilityOff(findRule('transit', 'labels')), 'Transit labels must be hidden');
+    assert(hasVisibilityOff(findRule('water', 'labels')), 'Water text labels must be hidden');
+    assert(
+      !DARK_GOOGLE_MAP_STYLE.some((r: any) => r.elementType === 'labels.text.fill' || r.elementType === 'labels.text.stroke'),
+      'Must not leave visible labels.text.fill / labels.text.stroke styling rules'
+    );
+
+    const hasColor = (rule: any) =>
+      Boolean(
+        rule &&
+          Array.isArray(rule.stylers) &&
+          rule.stylers.some((s: any) => typeof s.color === 'string' && s.color.length > 0)
+      );
+
+    // Retained cartographic hierarchy (dark charcoal land, grey roads, dark green parks, dark blue/teal water)
+    assert(hasColor(findRule(undefined, 'geometry')), 'Base dark geometry color required');
+    assert(hasColor(findRule('road', 'geometry.fill')), 'Road geometry fill required');
+    assert(hasColor(findRule('road.arterial', 'geometry.fill')), 'Arterial road contrast required');
+    assert(hasColor(findRule('road.highway', 'geometry.fill')), 'Highway contrast required');
+    assert(hasColor(findRule('poi.park', 'geometry')), 'Park geometry required');
+    assert(hasColor(findRule('water', 'geometry')), 'Water geometry required');
   });
 
   console.log(`\n====================================`);

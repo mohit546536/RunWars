@@ -20,9 +20,7 @@ import {
   buildArenaFrameCoordinates,
   buildOpponentPaletteMap,
   buildOwnerFocusCoordinates,
-  calculateTerritoryAreaKm2,
   computeArenaTerritoryLayouts,
-  formatTerritoryArea,
   getTerritoryVisualTheme,
   planInitialArenaCameraSequence,
   resolveArenaScreenSpaceLabels,
@@ -75,13 +73,6 @@ function buildTerritoryMarkerHtml(params: {
     compact,
   } = params;
 
-  const computedArea =
-    typeof territory.areaKm2 === 'number'
-      ? territory.areaKm2
-      : calculateTerritoryAreaKm2(territory);
-  const areaLabel =
-    computedArea !== null ? formatTerritoryArea(computedArea) : '';
-
   if (isUnclaimed || !territory.ownerId) {
     return '';
   }
@@ -122,11 +113,11 @@ function buildTerritoryMarkerHtml(params: {
         isMine ? '#5FF218' : strokeColor
       };">${initials}</span>`;
 
-  const areaPillText = areaLabel ? ` • ${escapeHtml(areaLabel)}` : '';
+  // Show owner name only by default; actual area is displayed inside the tap-to-view detail card
   const pillHtml = compact
     ? `<div class="rw-label-pill rw-label-pill-compact" style="background:${pillBgColor};color:${pillTextColor};border-color:${strokeColor};">${displayName}</div>`
-    : `<div class="rw-label-pill" style="background:${pillBgColor};color:${pillTextColor};border-color:${strokeColor};box-shadow:0 0 12px ${glowColor};">
-         <span>${displayName}${areaPillText}</span>
+    : `<div class="rw-label-pill" style="background:${pillBgColor};color:${pillTextColor};border-color:${isSelected ? '#FFFFFF' : strokeColor};box-shadow:0 0 12px ${glowColor};">
+         <span>${displayName}</span>
        </div>`;
 
   return `
@@ -276,8 +267,8 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
             cursor: pointer;
           }
           .runwars-territory-leaflet .leaflet-tile-pane {
-            filter: invert(94%) hue-rotate(196deg) brightness(78%) contrast(94%) saturate(75%);
-            opacity: 0.92 !important;
+            filter: invert(96%) hue-rotate(190deg) brightness(62%) contrast(98%) saturate(55%);
+            opacity: 0.90 !important;
           }
           .runwars-territory-leaflet .leaflet-control-attribution {
             font-size: 8.5px !important;
@@ -733,11 +724,11 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
           const holeLatLngs = polyPart.holes.map((h) => h.map((p) => [p.latitude, p.longitude]));
           const leafletRings = holeLatLngs.length > 0 ? [outerLatLngs, ...holeLatLngs] : outerLatLngs;
 
-          // Outer glow halo polygon
+          // Outer neon glow halo polygon
           L.polygon(outerLatLngs, {
-            color: isSelected ? '#FFFFFF' : theme.glowColor,
-            weight: isSelected ? 12 : 9,
-            opacity: isSelected ? 0.65 : 0.48,
+            color: isSelected ? theme.strokeColor : theme.glowColor,
+            weight: isSelected ? 13 : 8.5,
+            opacity: isSelected ? 0.8 : 0.45,
             fill: false,
             lineJoin: 'round',
             interactive: false,
@@ -748,7 +739,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
             color: isSelected ? '#FFFFFF' : theme.strokeColor,
             weight: isSelected ? 4 : isMine ? 3.2 : 2.8,
             fillColor: theme.strokeColor,
-            fillOpacity: isMine ? 0.28 : 0.25,
+            fillOpacity: isSelected ? 0.42 : isMine ? 0.28 : 0.25,
             lineJoin: 'round',
             interactive: !compact,
           });

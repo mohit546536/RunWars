@@ -24,9 +24,7 @@ import {
   buildArenaFrameCoordinates,
   buildOpponentPaletteMap,
   buildOwnerFocusCoordinates,
-  calculateTerritoryAreaKm2,
   computeArenaTerritoryLayouts,
-  formatTerritoryArea,
   getTerritoryVisualTheme,
   planInitialArenaCameraSequence,
   resolveArenaScreenSpaceLabels,
@@ -316,9 +314,13 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
             }
           : FALLBACK_REGION;
 
-    const paletteMap = buildOpponentPaletteMap(ownedTerritories, currentUserId);
-    const orderedLayouts = [...territoryLayouts].sort(
-      (a, b) => (b.areaKm2 ?? 0) - (a.areaKm2 ?? 0)
+    const paletteMap = React.useMemo(
+      () => buildOpponentPaletteMap(ownedTerritories, currentUserId),
+      [ownedTerritories, currentUserId]
+    );
+    const orderedLayouts = React.useMemo(
+      () => [...territoryLayouts].sort((a, b) => (b.areaKm2 ?? 0) - (a.areaKm2 ?? 0)),
+      [territoryLayouts]
     );
 
     return (
@@ -401,11 +403,6 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                 : layout.displayPolygon.length >= 3
                   ? [{ coordinates: layout.displayPolygon, holes: [] }]
                   : [];
-            const computedArea =
-              typeof layout.areaKm2 === 'number'
-                ? layout.areaKm2
-                : calculateTerritoryAreaKm2(t);
-            const areaLabel = computedArea !== null ? formatTerritoryArea(computedArea) : '';
 
             const rawName = t.ownerName || t.ownerUsername || 'Runner';
             const shortName = isMine ? 'You' : rawName.trim().split(/\s+/)[0] || rawName;
@@ -444,9 +441,9 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                     <Polygon
                       coordinates={polyPart.coordinates}
                       holes={polyPart.holes.length > 0 ? polyPart.holes : undefined}
-                      strokeColor={isSelected ? 'rgba(255, 255, 255, 0.72)' : theme.glowColor}
+                      strokeColor={isSelected ? theme.strokeColor : theme.glowColor}
                       fillColor="rgba(0, 0, 0, 0)"
-                      strokeWidth={isSelected ? 11 : 8.5}
+                      strokeWidth={isSelected ? 13 : 8}
                       zIndex={isSelected ? 30 : polygonLayerBase}
                       tappable={false}
                     />
@@ -455,7 +452,11 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                       coordinates={polyPart.coordinates}
                       holes={polyPart.holes.length > 0 ? polyPart.holes : undefined}
                       strokeColor={isSelected ? '#FFFFFF' : theme.strokeColor}
-                      fillColor={theme.fillColor}
+                      fillColor={
+                        isSelected
+                          ? theme.fillColor.replace(/0\.\d+\)$/, '0.42)')
+                          : theme.fillColor
+                      }
                       strokeWidth={isSelected ? 4 : isMine ? 3.2 : 2.8}
                       zIndex={isSelected ? 31 : polygonLayerBase + 1}
                       tappable={!compact}
@@ -639,11 +640,7 @@ export const TerritoryMapView = forwardRef<TerritoryMapViewRef, TerritoryMapView
                             { color: theme.pillTextColor },
                           ]}
                         >
-                          {compact
-                            ? shortName
-                            : areaLabel
-                              ? `${shortName} • ${areaLabel}`
-                              : shortName}
+                          {shortName}
                         </Text>
                       </View>
                     </View>
@@ -735,9 +732,9 @@ const styles = StyleSheet.create({
   playerMarkerRoot: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     paddingVertical: 4,
-    minWidth: 110,
+    minWidth: 72,
   },
   polygonAnchorHit: {
     width: 32,

@@ -873,17 +873,15 @@ function estimateOwnerBadgeDpSize(
   const isMine = Boolean(currentUserId && String(t.ownerId) === String(currentUserId));
   const rawName = t.ownerName || t.ownerUsername || 'Runner';
   const shortName = isMine ? 'You' : rawName.trim().split(/\s+/)[0] || rawName;
-  const computedArea =
-    typeof layout.areaKm2 === 'number' ? layout.areaKm2 : calculateTerritoryAreaKm2(t);
-  const areaLabel = computedArea !== null ? formatTerritoryArea(computedArea) : '';
-  const pillText = compact ? shortName : areaLabel ? `${shortName} • ${areaLabel}` : shortName;
+  // Default map marker labels display owner name only (area is shown on tap in the detail card)
+  const pillText = shortName;
   const normalizedRank =
     typeof t.ownerRank === 'string' && t.ownerRank.trim() ? t.ownerRank.trim() : '';
 
-  const textAdvanceDp = compact ? 5.8 : 6.9;
-  const pillWidthDp = pillText.length * textAdvanceDp + (compact ? 16 : 24);
-  const widthDp = Math.max(compact ? 74 : 114, Math.ceil(pillWidthDp) + 16);
-  const heightDp = compact ? 56 : normalizedRank === '#1' || normalizedRank === '1' ? 94 : 78;
+  const textAdvanceDp = compact ? 5.8 : 6.8;
+  const pillWidthDp = pillText.length * textAdvanceDp + (compact ? 16 : 22);
+  const widthDp = Math.max(compact ? 60 : 76, Math.ceil(pillWidthDp) + 14);
+  const heightDp = compact ? 52 : normalizedRank === '#1' || normalizedRank === '1' ? 92 : 76;
 
   return { widthDp, heightDp };
 }
@@ -1381,65 +1379,58 @@ export function formatRemainingOwnership(
 }
 
 /**
- * Dark tactical Google Maps styling for PROVIDER_GOOGLE on Android/iOS
+ * Clean, label-free dark cartographic Google Maps styling for PROVIDER_GOOGLE on Android/iOS.
+ * Hides all road names, localities, cities, neighbourhoods, admin labels, POIs, businesses,
+ * buildings, and transit labels while preserving road hierarchy, parks (dark green), and water (dark blue/teal).
  */
 export const DARK_GOOGLE_MAP_STYLE = [
-  { elementType: 'geometry', stylers: [{ color: '#090C0D' }] },
+  // Base dark charcoal/black land geometry
+  { elementType: 'geometry', stylers: [{ color: '#0A0D0E' }] },
+  // Global suppression of all map text labels and icons
+  { elementType: 'labels', stylers: [{ visibility: 'off' }] },
   { elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
-  { elementType: 'labels.text.fill', stylers: [{ color: '#788488' }] },
-  { elementType: 'labels.text.stroke', stylers: [{ color: '#050708' }] },
-  {
-    featureType: 'administrative',
-    elementType: 'geometry',
-    stylers: [{ color: '#1F292B' }],
-  },
-  {
-    featureType: 'administrative.land_parcel',
-    stylers: [{ visibility: 'off' }],
-  },
-  {
-    featureType: 'poi',
-    elementType: 'geometry',
-    stylers: [{ color: '#0D1213' }],
-  },
-  {
-    featureType: 'poi.park',
-    elementType: 'geometry',
-    stylers: [{ color: '#0D1A12' }],
-  },
-  {
-    featureType: 'road',
-    elementType: 'geometry.fill',
-    stylers: [{ color: '#161D1F' }],
-  },
-  {
-    featureType: 'road.arterial',
-    elementType: 'geometry',
-    stylers: [{ color: '#1E272A' }],
-  },
-  {
-    featureType: 'road.highway',
-    elementType: 'geometry',
-    stylers: [{ color: '#273437' }],
-  },
-  {
-    featureType: 'road',
-    elementType: 'labels.text.fill',
-    stylers: [{ color: '#9CA8AD' }],
-  },
-  {
-    featureType: 'transit',
-    elementType: 'geometry',
-    stylers: [{ color: '#12191B' }],
-  },
-  {
-    featureType: 'water',
-    elementType: 'geometry',
-    stylers: [{ color: '#040608' }],
-  },
-  {
-    featureType: 'water',
-    elementType: 'labels.text.fill',
-    stylers: [{ color: '#33484D' }],
-  },
+  { elementType: 'labels.text', stylers: [{ visibility: 'off' }] },
+
+  // Explicit category label suppression for consistent Android Google Maps behavior
+  { featureType: 'administrative', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'administrative.country', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'administrative.province', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'administrative.locality', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'administrative.neighborhood', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'administrative.land_parcel', stylers: [{ visibility: 'off' }] },
+  { featureType: 'administrative', elementType: 'geometry.stroke', stylers: [{ color: '#1E272A' }] },
+
+  // Subtle dark charcoal land layers
+  { featureType: 'landscape', elementType: 'geometry', stylers: [{ color: '#0B0F10' }] },
+  { featureType: 'landscape.man_made', elementType: 'geometry', stylers: [{ color: '#0E1315' }] },
+  { featureType: 'landscape.natural', elementType: 'geometry', stylers: [{ color: '#090D0E' }] },
+  { featureType: 'landscape.natural.landcover', elementType: 'geometry', stylers: [{ color: '#0C1A12' }] },
+  { featureType: 'landscape.natural.terrain', elementType: 'geometry', stylers: [{ color: '#0C1712' }] },
+
+  // Hide POIs/business/attraction labels; keep parks in restrained dark green
+  { featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'poi', elementType: 'geometry', stylers: [{ color: '#0E1416' }] },
+  { featureType: 'poi.business', stylers: [{ visibility: 'off' }] },
+  { featureType: 'poi.attraction', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'poi.park', elementType: 'geometry', stylers: [{ color: '#0F2418' }] },
+  { featureType: 'poi.park', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+
+  // Retain road geometry and clear subtle grey hierarchy with zero road-name labels
+  { featureType: 'road', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'road', elementType: 'geometry.fill', stylers: [{ color: '#1E2528' }] },
+  { featureType: 'road', elementType: 'geometry.stroke', stylers: [{ color: '#101517' }] },
+  { featureType: 'road.local', elementType: 'geometry.fill', stylers: [{ color: '#192023' }] },
+  { featureType: 'road.arterial', elementType: 'geometry.fill', stylers: [{ color: '#273136' }] },
+  { featureType: 'road.highway', elementType: 'geometry.fill', stylers: [{ color: '#334046' }] },
+  { featureType: 'road.highway', elementType: 'geometry.stroke', stylers: [{ color: '#182024' }] },
+  { featureType: 'road.highway.controlled_access', elementType: 'geometry.fill', stylers: [{ color: '#3A4950' }] },
+
+  // Hide transit labels & stations; keep rail geometry muted
+  { featureType: 'transit', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+  { featureType: 'transit', elementType: 'geometry', stylers: [{ color: '#141B1E' }] },
+  { featureType: 'transit.station', stylers: [{ visibility: 'off' }] },
+
+  // Retain rivers, lakes, and water bodies in dark blue/teal with zero text labels
+  { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#0C2530' }] },
+  { featureType: 'water', elementType: 'labels', stylers: [{ visibility: 'off' }] },
 ];
