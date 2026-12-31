@@ -30,6 +30,7 @@ import {
   createConversation,
   createMessage,
   deriveConversationTitle,
+  normalizeChatUserId,
   resolvePendingReplyTarget,
 } from '../../services/aiChatStorage';
 import { AiMarkdownText } from '../../components/ai/AiMarkdownText';
@@ -138,7 +139,9 @@ const TypingIndicator: React.FC = () => {
 
 export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
   const { user, token } = useAuth();
-  const userId = String(user?.id || user?._id || 'anonymous');
+  const normalizedUserId = normalizeChatUserId(user?.id ?? user?._id);
+  const userId = normalizedUserId || '';
+  const hasValidUserId = Boolean(normalizedUserId);
   const firstName = user?.fullName?.trim().split(/\s+/)[0] || 'Runner';
 
   const [conversations, setConversations] = useState<AiChatConversation[]>([]);
@@ -200,8 +203,18 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
 
   const loadLocalHistory = useCallback(async () => {
     const requestUserId = userId;
+    if (!requestUserId) {
+      if (mountedRef.current) {
+        setConversations([]);
+        setLoadingStorage(false);
+      }
+      return;
+    }
+
     try {
-      const saved = await aiChatStorage.listConversations(requestUserId);
+      // Load & migrate saved conversations for the History modal only;
+      // keep activeChat on the fresh welcome dashboard by default.
+      const saved = await aiChatStorage.migrateLegacyConversations(requestUserId);
       if (mountedRef.current && activeUserIdRef.current === requestUserId) {
         setConversations(saved);
       }
@@ -257,11 +270,12 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
         }));
         return;
       }
-      if (!token) {
+      if (!token || !hasValidUserId) {
         setErrorByChatId((prev) => ({
           ...prev,
           [requestChatId]: {
             message: 'Please sign in again to chat with your AI Fitness Coach.',
+            prompt,
           },
         }));
         return;
@@ -386,11 +400,12 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
         }
       }
     },
-    [activeChat, inputText, scrollToEnd, token, userId]
+    [activeChat, hasValidUserId, inputText, scrollToEnd, token, userId]
   );
 
   const handleConfirmDeleteChat = useCallback(
     (chat: AiChatConversation) => {
+      if (!hasValidUserId) return;
       Alert.alert(
         'Delete Chat?',
         `Delete "${chat.title}" from this device? This cannot be undone.`,
@@ -421,10 +436,11 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
         ]
       );
     },
-    [userId]
+    [hasValidUserId, userId]
   );
 
   const handleConfirmClearAll = useCallback(() => {
+    if (!hasValidUserId) return;
     Alert.alert(
       'Clear All Chat History?',
       'This will remove every saved AI Fitness Coach conversation stored on this device.',
@@ -450,7 +466,7 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
         },
       ]
     );
-  }, [conversations, userId]);
+  }, [conversations, hasValidUserId, userId]);
 
   const handleOpenRename = useCallback((chat: AiChatConversation) => {
     setRenameTarget(chat);
@@ -458,7 +474,7 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
   }, []);
 
   const handleSaveRename = useCallback(async () => {
-    if (!renameTarget) return;
+    if (!renameTarget || !hasValidUserId) return;
     const trimmed = renameDraft.trim();
     if (!trimmed) return;
     const targetId = renameTarget.id;
@@ -471,7 +487,7 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
       setRenameTarget(null);
       setRenameDraft('');
     }
-  }, [renameDraft, renameTarget, userId]);
+  }, [hasValidUserId, renameDraft, renameTarget, userId]);
 
   const renderMessage = ({ item }: { item: AiChatMessage }) => {
     const isUser = item.role === 'user';
@@ -649,6 +665,14 @@ export const AiCoachScreen: React.FC<Props> = ({ navigation }) => {
             <View style={styles.errorBanner}>
               <Ionicons name="alert-circle-outline" size={18} color="#DC2626" />
               <Text style={styles.errorText}>{errorMsg}</Text>
+              {lastFailedPrompt && !isSending && (
+                <TouchableOpacity
+                  style={styles.retryBtn}
+                  onPress={() => handleSend(lastFailedPrompt, true)}
+                >
+                  <Text style={styles.retryText}>Retry</Text>
+                </TouchableOpacity>
+              )}
             </View>
           </View>
         )}

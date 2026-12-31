@@ -2111,9 +2111,107 @@ export interface AiChatApiResponse {
   remainingRequests?: number;
 }
 
+export const AI_MAX_MESSAGE_LENGTH = 1500;
+export const AI_MAX_HISTORY_TURNS = 8;
+export const AI_MAX_HISTORY_TURN_CHARS = 2000;
+export const AI_MAX_HISTORY_TOTAL_CHARS = 4000;
+const AI_APP_VERSION = '1.0.2';
+
+export interface AiValidationIssue {
+  field: string;
+  message: string;
+}
+
+export function normalizeAiHistoryPayload(
+  history: unknown
+): AiChatApiHistoryTurn[] {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  const sliced = history.slice(-AI_MAX_HISTORY_TURNS);
+  const selected: AiChatApiHistoryTurn[] = [];
+  let totalChars = 0;
+
+  for (let i = sliced.length - 1; i >= 0; i -= 1) {
+    const item: any = sliced[i];
+    if (!item || typeof item !== 'object') continue;
+    const rawRole = typeof item.role === 'string' ? item.role.trim().toLowerCase() : '';
+    const role: 'user' | 'assistant' | null =
+      rawRole === 'user'
+        ? 'user'
+        : rawRole === 'assistant' || rawRole === 'model' || rawRole === 'ai' || rawRole === 'bot'
+          ? 'assistant'
+          : null;
+    if (!role) continue;
+    const rawText =
+      typeof item.text === 'string'
+        ? item.text
+        : typeof item.content === 'string'
+          ? item.content
+          : '';
+    const trimmed = rawText.trim();
+    if (!trimmed) continue;
+    const clipped =
+      trimmed.length > AI_MAX_HISTORY_TURN_CHARS
+        ? trimmed.slice(0, AI_MAX_HISTORY_TURN_CHARS).trimEnd()
+        : trimmed;
+    if (!clipped) continue;
+    if (selected.length > 0 && totalChars + clipped.length > AI_MAX_HISTORY_TOTAL_CHARS) {
+      break;
+    }
+    selected.unshift({ role, text: clipped });
+    totalChars += clipped.length;
+  }
+
+  while (selected.length > 0 && selected[0].role === 'assistant') {
+    selected.shift();
+  }
+
+  return selected;
+}
+
+export class AiApiError extends Error {
+  status?: number;
+  errorCode?: string;
+  stage?: string;
+  failedFields?: string[];
+  validationErrors?: AiValidationIssue[];
+  appVersion?: string;
+
+  constructor(
+    message: string,
+    status?: number,
+    errorCode?: string,
+    meta?: {
+      stage?: string;
+      failedFields?: string[];
+      validationErrors?: AiValidationIssue[];
+      appVersion?: string;
+    }
+  ) {
+    super(message);
+    this.name = 'AiApiError';
+    this.status = status;
+    this.errorCode = errorCode;
+    this.stage = meta?.stage;
+    this.failedFields = meta?.failedFields;
+    this.validationErrors = meta?.validationErrors;
+    this.appVersion = meta?.appVersion || AI_APP_VERSION;
+  }
+}
+
+function logSafeAiError(err: AiApiError): void {
+  // Production-safe metadata only: never logs prompt/message text, tokens, or personal data
+  console.warn('[AICoach]', {
+    stage: err.stage || 'unknown',
+    status: err.status ?? null,
+    errorCode: err.errorCode || 'unknown',
+    failedFields: err.failedFields || [],
+    appVersion: err.appVersion || AI_APP_VERSION,
+  });
+}
+
 export const aiApi = {
   /**
-   * Sends a message (plus minimal recent conversation turns only) to POST /api/ai/chat.
+   * Sends a message (plus normalized, bounded recent conversation turns only) to POST /api/ai/chat.
    * Never sends userId; backend derives identity strictly from the Bearer JWT.
    */
   async sendMessage(
@@ -2121,35 +2219,198 @@ export const aiApi = {
     payload: { message: string; history?: AiChatApiHistoryTurn[] },
     timeoutMs = 50000
   ): Promise<AiChatApiResponse> {
+    const cleanMessage = typeof payload?.message === 'string' ? payload.message.trim() : '';
+    if (!cleanMessage) {
+      const err = new AiApiError(
+        'Please enter a message for the AI coach.',
+        400,
+        'validation_error',
+        { stage: 'client_validation', failedFields: ['message'], appVersion: AI_APP_VERSION }
+      );
+      logSafeAiError(err);
+      throw err;
+    }
+    if (cleanMessage.length > AI_MAX_MESSAGE_LENGTH) {
+      const err = new AiApiError(
+        `Please keep your message under ${AI_MAX_MESSAGE_LENGTH} characters.`,
+        400,
+        'validation_error',
+        { stage: 'client_validation', failedFields: ['message'], appVersion: AI_APP_VERSION }
+      );
+      logSafeAiError(err);
+      throw err;
+    }
+
+    const normalizedHistory = normalizeAiHistoryPayload(payload?.history);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let stage = 'network_request';
     try {
       const res = await apiFetch('/api/ai/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-App-Version': AI_APP_VERSION,
         },
         body: JSON.stringify({
-          message: payload.message,
-          history: payload.history || [],
+          message: cleanMessage,
+          history: normalizedHistory,
         }),
         signal: controller.signal,
       });
-      const json: any = await handleResponse(res);
-      if (typeof json?.reply !== 'string' || !json.reply.trim()) {
-        throw new Error('The AI coach returned an empty response. Please try again.');
+
+      stage = 'response_parse';
+      const contentType = res.headers.get('content-type');
+      const isJson = Boolean(contentType && contentType.toLowerCase().includes('application/json'));
+      const rawBody = await res.text();
+      let data: any = null;
+
+      if (isJson && rawBody.trim()) {
+        try {
+          data = JSON.parse(rawBody);
+        } catch {
+          const err = new AiApiError(
+            'The AI coach returned an unexpected response. Please try again.',
+            res.status,
+            'invalid_json',
+            { stage: 'response_parse', appVersion: AI_APP_VERSION }
+          );
+          logSafeAiError(err);
+          throw err;
+        }
       }
+
+      if (!res.ok) {
+        const validationErrors: AiValidationIssue[] = Array.isArray(data?.errors)
+          ? data.errors
+              .filter(
+                (e: any) =>
+                  e && typeof e.field === 'string' && typeof e.message === 'string'
+              )
+              .map((e: any) => ({ field: e.field, message: e.message }))
+          : [];
+        const failedFields = validationErrors
+          .map((e) => e.field)
+          .filter((f) => /^[a-zA-Z0-9._-]{1,64}$/.test(f));
+        const serverStage =
+          typeof data?.stage === 'string' && /^[a-z0-9_]{1,40}$/i.test(data.stage)
+            ? data.stage
+            : 'server_response';
+        const serverCode =
+          typeof data?.errorCode === 'string' && /^[a-z0-9_]+$/i.test(data.errorCode)
+            ? data.errorCode
+            : res.status === 400
+              ? 'validation_error'
+              : undefined;
+        const serverMsg = typeof data?.message === 'string' ? data.message.trim() : '';
+        const hasSafeServerMsg =
+          Boolean(serverMsg) && !isHtmlPayload(serverMsg) && serverMsg.length <= 300;
+        const isGenericInvalid = serverMsg.toLowerCase() === 'invalid request data.';
+        const meta = {
+          stage: serverStage,
+          failedFields,
+          validationErrors: validationErrors.length > 0 ? validationErrors : undefined,
+          appVersion: AI_APP_VERSION,
+        };
+
+        let aiErr: AiApiError;
+        if (res.status === 400) {
+          const friendly =
+            hasSafeServerMsg && !isGenericInvalid
+              ? serverMsg
+              : 'Your message or conversation context could not be validated. Please shorten your message or try Retry.';
+          aiErr = new AiApiError(friendly, 400, serverCode || 'validation_error', meta);
+        } else if (res.status === 401) {
+          aiErr = new AiApiError(
+            'Your session has expired. Please sign in again to continue chatting.',
+            401,
+            serverCode || 'auth_required',
+            meta
+          );
+        } else if (res.status === 409) {
+          aiErr = new AiApiError(
+            hasSafeServerMsg
+              ? serverMsg
+              : 'Your previous AI coach message is still being processed. Please wait a moment.',
+            409,
+            serverCode || 'in_flight',
+            meta
+          );
+        } else if (res.status === 429) {
+          aiErr = new AiApiError(
+            hasSafeServerMsg
+              ? serverMsg
+              : 'AI Fitness Coach is temporarily busy due to usage limits. Please try again shortly.',
+            429,
+            serverCode || 'rate_limit',
+            meta
+          );
+        } else if (res.status === 502 || res.status === 503 || res.status === 504) {
+          aiErr = new AiApiError(
+            hasSafeServerMsg
+              ? serverMsg
+              : buildSafeHttpErrorMessage(res.status, rawBody, contentType),
+            res.status,
+            serverCode || 'upstream_unavailable',
+            meta
+          );
+        } else {
+          aiErr = new AiApiError(
+            hasSafeServerMsg
+              ? serverMsg
+              : buildSafeHttpErrorMessage(res.status, rawBody, contentType),
+            res.status,
+            serverCode,
+            meta
+          );
+        }
+        logSafeAiError(aiErr);
+        throw aiErr;
+      }
+
+      if (!isJson || !data || typeof data !== 'object') {
+        const err = new AiApiError(
+          'The AI coach returned an unexpected response. Please try again.',
+          res.status,
+          'invalid_response',
+          { stage: 'response_parse', appVersion: AI_APP_VERSION }
+        );
+        logSafeAiError(err);
+        throw err;
+      }
+
+      if (typeof data.reply !== 'string' || !data.reply.trim()) {
+        const err = new AiApiError(
+          'The AI coach returned an empty response. Please try again.',
+          res.status,
+          'empty_reply',
+          { stage: 'response_validation', appVersion: AI_APP_VERSION }
+        );
+        logSafeAiError(err);
+        throw err;
+      }
+
       return {
-        reply: json.reply,
-        model: String(json.model || ''),
-        contextUsed: Boolean(json.contextUsed),
+        reply: data.reply,
+        model: String(data.model || ''),
+        contextUsed: Boolean(data.contextUsed),
         remainingRequests:
-          typeof json.remainingRequests === 'number' ? json.remainingRequests : undefined,
+          typeof data.remainingRequests === 'number' ? data.remainingRequests : undefined,
       };
     } catch (err: any) {
+      if (err instanceof AiApiError) {
+        throw err;
+      }
       if (err?.name === 'AbortError') {
-        throw new Error('The AI coach took too long to respond. Please try again.');
+        const timeoutErr = new AiApiError(
+          'The AI coach took too long to respond. Please try again.',
+          504,
+          'timeout',
+          { stage, appVersion: AI_APP_VERSION }
+        );
+        logSafeAiError(timeoutErr);
+        throw timeoutErr;
       }
       throw formatNetworkError(err);
     } finally {
